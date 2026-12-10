@@ -1,3 +1,55 @@
+## 2026-12-10 — Songs inside long videos, and Spotify playlist import (v1.16.0)
+
+### Added
+- **What**: a long YouTube video (10 minutes or more) such as a "full album" or a mix now plays and shows as its separate songs everywhere: catalogue playlists, your playlists, favourites, the queue and shuffle. Nothing is downloaded or cut. The songs stream from the original video, and moving from one song to the next of the same video is not a new fetch. On the desktop it is not even a seek, so playback is gapless.
+- **Why**: requested (decisions D1, D2, D3, D6 and D7 in `docs/song-splitting-plan-2026-12-10.html`): "it must cover all long tracks by default", and a video "must look like separate playlist with the separate songs and possibility to shuffle".
+- **How songs are found** (desktop, in this order): the video's chapters (yt-dlp also reads description tracklists); timestamps in the description; the album the video is: an album linked in the description (Deezer, Apple Music, Spotify) or an album by the uploader whose length fits (Deezer, then MusicBrainz), aligned to silence cuts or laid out by track lengths, with its cover; silence detection on the downloaded low-bitrate audio (about 24 MB an hour); a repeat check that marks a mix that plays the same songs twice; and Shazam (shazamio, unofficial, decision D4) for parts still unnamed, where two samples of a part must agree. Every long video in playlists, favourites and history is looked at in the background at start, and a video being played goes first. Naming is a second pass, run once every waiting video is split: songs show first (as "Part 1", "Part 2"...) and names follow. Naming stops on a mix Shazam has never heard of (4 parts in a row unknown) and rests 30 minutes when Shazam stops answering.
+- **Android**: reads chapters and description timestamps itself and asks the desktop about the rest through the sync file.
+- **What**: Edit songs (song menu): rename (typing "Artist - Title" sets the artist too), join with the next song, split at the spot that is playing, or "Find the songs again". Corrections are kept as edits that detection never overwrites, and they travel to the other device.
+- **What**: `muzika-splits.json`, a second sync file next to `muzika-library.json`. A song inside a video is an ordinary track with the id `VIDEO#t=<start second>` and its own duration, so the library file, history, queue and handoff need no new fields. Merge rule: start-over generation, then edits, then results over requests, then newer. Documented in `docs/sync-format.md`.
+- **What**: saved lists follow the songs. Once a video's songs are known, a playlist or the favourites holding the whole video hold its songs in the same place. A saved single song keeps its place through renames and joins. A video that turns out to be one song goes back to being the whole video. This is re-applied after every library import, so an older device putting the whole video back changes nothing.
+- **What**: Import from Spotify (decisions D8, D10 and D12). Android: Share a playlist or album from the Spotify app and pick Muzika. Desktop: paste the link into Search, drop it on the window, or use the Import button in Library → Playlists. Each song is looked up on YouTube Music: the artist must match and titles must agree; within 25 s of Spotify's length is a match, within 60 s a loose match (optional), anything else is left out. Repeats are kept once. A results screen shows what was found, found loosely and not found before the playlist is created; a playlist of the same name gets only the new songs. Spotify shows other apps the first 100 songs of a playlist, so for longer ones an Exportify CSV can be imported instead. The Spotify Web API is not used.
+- **What**: Android: Share a playlist or album from the Spotify app and pick Muzika (an extra "Muzika" share target). Typing or pasting a link from Library → Playlists works too, and so does an Exportify CSV picked from the phone. Lookups run four at a time and survive rotating the phone.
+- **Optional dependency**: `pip install .[songs]` (shazamio, numpy) for naming. `install.sh` tries it and carries on without it; unnamed parts are then "Part 1", "Part 2"...
+
+### Fixed
+- **What**: YouTube answers "403 Forbidden" to about one audio download in three, at random, which failed whole videos for a day. Downloads now retry up to 4 times with a fresh link, and a failed video is tried again after 6 hours (was 24).
+- **What**: when a video's stream cannot be had, both players now skip all of its songs at once. Before, one dead stream could fail through a 26-song mix one song at a time.
+- **What**: Spotify separates artists with a bare comma (Exportify) or a comma and a no-break space (the embed page); both now become "A, B", so the search uses the first artist instead of the whole list.
+- **What**: a second "Split here" on the same song gives "Title (3)", not "Title (2) (2)". The edit dialog shows the first song's start as 0:00 instead of blank. The "N songs in …" toast appears once, not after every edit.
+- **Why**: all found while testing before release.
+- **What**: two races in playing songs of one stream, found by driving the real window against a real video. (1) Previous or a jump pressed while the previous seek was still in flight fell back to a full reload. (2) A stale position read right after seeking back across a song boundary looked like the song ending, and skipped forward again. In-stream seeks now carry a guard until the stream lands, and a seek during preroll replaces the waiting one.
+- **Why**: found in testing before release.
+
+### Tests
+- Desktop: 166 passed. New: `test_splits.py` (27), `test_split_playback.py` (12, real playbin3: offsets, follow-on without a fetch, jumps, rapid skips, a seek during preroll, the queue rewritten while playing, out-of-order arrivals, a whole failed video skipped with one stream attempt), `test_split_service.py` (11: requests, failures, edits surviving detection, start over, phone requests answered through the file, lists following songs, splitting before naming, a busy Shazam), `test_importer.py` (10).
+- Android: 125 passed, including `SplitsTest` (24), `SplitQueueTest` (5, Robolectric) and `SpotifyImportTest` (15). `TopPlaylistsTest` "newest first" no longer flakes (two edits could land in the same millisecond).
+- **The owner's YouTube playlist "Outlaw country in southern rock with touch of hip Hop"** (20 items, 12 of them 10 minutes or longer), opened and played in the real desktop window from a throwaway home:
+  - all 12 long videos were split: 5 by chapters, 7 by silence
+  - the 20 items became 105 songs, in the playlist's order, while it played
+  - the queue matched the page exactly
+  - 8 songs of the first mix played through with no break
+  - Shuffle put songs from 20 different videos in its first 20 places
+  - the videos without chapters took 12–100 s each to split
+  - Shazam knew none of their songs (they appear to be AI-made); naming now gives up on such a mix after about a minute
+- Desktop GUI run (pG2aljzW-T8 in a playlist):
+  - the playlist and favourites became its 13 songs
+  - song 1 rolled into song 2 with one stream fetch in total
+  - a jump, Previous, rename, join and split here all worked, and the playlist and queue followed
+  - both sync files were written
+  - Spotify import: "All Out 80s" was read with the 100-song cap, 15 of 15 sampled songs matched exactly, and the playlist was created
+- Android emulator (api36), debug build:
+  - chapters found and the playlist rewritten
+  - song 1 → 2 in the same stream ("in-stream … no seek", no extract)
+  - a jump seeked within the stream; the notification shows the song and its own position
+  - kill-and-restore resumed in "Hell Don't Scare Me" at 0:15
+  - a desktop-written splits file was taken in, and the phone wrote its own missing entry back
+  - rename, join and split here worked
+- Android emulator (api34), Spotify import:
+  - a share started the app cold and also reached it while running
+  - "All Out 80s": 98 of 100 found; "Today's Top Hits": 50 of 50; an album: 10 of 10
+  - the CSV route worked; adding to a same-named playlist added only the new songs; other shared text gave a friendly message
+
 ## 2026-12-10 — Plan: songs inside long mixes, catalogue sources, Spotify import (report only, no code changed)
 
 ### Added

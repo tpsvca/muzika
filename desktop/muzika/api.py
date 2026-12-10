@@ -25,6 +25,7 @@ import yt_dlp
 from ytmusicapi import YTMusic
 
 from . import radio as radio_mod
+from . import splits as splits_mod
 
 log = logging.getLogger(__name__)
 
@@ -561,6 +562,7 @@ class Api:
 
     def artwork_for(self, video_id: str) -> str | None:
         """The cover for one track, for repairing history saved without one."""
+        video_id = video_id.split("#t=")[0]
         try:
             data = self.ytm.get_watch_playlist(videoId=video_id, limit=1)
         except Exception as exc:  # noqa: BLE001 - one dead id must not stop the rest
@@ -599,6 +601,19 @@ class Api:
                                            limit=limit, shuffle=shuffle)
         return [n for n in (normalise(t) for t in data.get("tracks", [])) if n]
 
+    def radio_for(self, track: dict) -> list[dict]:
+        """"Start radio" from any track. A song inside a long video has no
+        radio of its own, so the same song is found in the catalogue first."""
+        if not splits_mod.segment_of(track):
+            return self.radio(video_id=track["id"])
+        wanted = radio_mod.song_key(track)
+        query = f"{radio_mod.primary_artist(track.get('subtitle') or '')} {track.get('title') or ''}"
+        found = self.search(query.strip(), filter_="songs", limit=5)
+        match = next((f for f in found if radio_mod.song_key(f) == wanted), None)
+        if match is None:
+            return []
+        return self.radio(video_id=match["id"])
+
     def song_radio(self, track: dict, limit: int = radio_mod.LIMIT) -> list[dict]:
         """A radio grown from one song: its sound, and more by its band.
 
@@ -608,7 +623,7 @@ class Api:
         catalogue at all - the caller then carries on as it would have.
         """
         video_id = track.get("id") or ""
-        if track.get("source") not in (None, "", "youtube"):
+        if track.get("source") not in (None, "", "youtube") or splits_mod.segment_of(track):
             # A SoundCloud, Bandcamp or local song has no radio of its own, so
             # find the same song in the catalogue and grow it from there.
             wanted = radio_mod.song_key(track)
@@ -704,7 +719,7 @@ class Api:
     def _lookup_lyrics(self, video_id: str, track: dict | None) -> dict | None:
         plain: list[dict] = []
 
-        youtube = self._youtube_lyrics(video_id)
+        youtube = None if "#t=" in (video_id or "") else self._youtube_lyrics(video_id)
         if youtube and youtube.get("lines"):
             return youtube
         if youtube and youtube.get("text"):
@@ -975,6 +990,10 @@ class Api:
         first byte, so on failure we wipe the cache once and retry - that is a
         real failure mode, not a hypothetical one.
         """
+        if not isinstance(track, str) and splits_mod.segment_of(track):
+            # A song inside a video streams from the video: one URL for all of
+            # its songs, cached under the video's own id.
+            track = splits_mod.parent_id(track)
         key = track if isinstance(track, str) else track.get("id")
         if key:
             hit = self._stream_cache.get(key)
@@ -1039,6 +1058,9 @@ class Api:
 
 
 def watch_url(item: dict) -> str:
+    seg = splits_mod.segment_of(item)
+    if seg:
+        return f"https://music.youtube.com/watch?v={seg[0]}&t={seg[1] // 1000}"
     if item.get("kind") in (SONG, VIDEO):
         return f"https://music.youtube.com/watch?v={item['id']}"
     if item.get("kind") == PLAYLIST:

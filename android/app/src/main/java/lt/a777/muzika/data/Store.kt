@@ -311,6 +311,55 @@ object Store {
         }
     }
 
+    // ------------------------------------------------- songs inside long videos
+
+    /** Playlists holding a video or any song from inside it (`VIDEO#t=…`). */
+    fun playlistsWithVideo(videoId: String): List<Long> = query(
+        "SELECT DISTINCT playlist_id FROM playlist_tracks WHERE video_id = ? OR video_id LIKE ?",
+        arrayOf(videoId, "$videoId#t=%"),
+    ) { it.getLong(0) }
+
+    /** Rewrite a playlist's whole track list, in one transaction. */
+    fun replacePlaylistTracks(playlistId: Long, tracks: List<Track>) = transaction {
+        db.delete("playlist_tracks", "playlist_id = ?", arrayOf(playlistId.toString()))
+        val seen = HashSet<String>()
+        val at = now()
+        for (track in tracks) {
+            if (track.id.isEmpty() || !seen.add(track.id)) continue
+            db.insert("playlist_tracks", null, values(track).apply {
+                put("playlist_id", playlistId)
+                put("position", seen.size - 1)
+                put("added_at", at)
+            })
+        }
+        touch(playlistId)
+    }
+
+    /** Favourites that are a video or a song inside it, newest first, with when each was added. */
+    fun favouritesWithVideo(videoId: String): List<Pair<Track, Double>> = query(
+        "SELECT * FROM favourites WHERE video_id = ? OR video_id LIKE ? ORDER BY added_at DESC",
+        arrayOf(videoId, "$videoId#t=%"),
+    ) { it.toTrack() to it.getDouble(it.getColumnIndexOrThrow("added_at")) }
+
+    /** Swap some favourites for others, keeping their place in the list. */
+    fun replaceFavourites(oldIds: List<String>, tracks: List<Track>, addedAt: Double) = transaction {
+        for (old in oldIds) db.delete("favourites", "video_id = ?", arrayOf(old))
+        tracks.forEachIndexed { n, track ->
+            db.insertWithOnConflict("favourites", null,
+                values(track).apply { put("added_at", addedAt - n * 0.001) },
+                SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    /** Every saved or recently played track at least this long: the videos worth looking inside. */
+    fun longTracks(minSeconds: Int): List<Track> = query(
+        "SELECT video_id, title, subtitle, thumb, duration, source, url, album FROM playlist_tracks " +
+            "WHERE duration >= ?1 UNION SELECT video_id, title, subtitle, thumb, duration, source, url, " +
+            "album FROM favourites WHERE duration >= ?1 UNION SELECT video_id, title, subtitle, thumb, " +
+            "duration, source, url, album FROM history WHERE duration >= ?1",
+        arrayOf(minSeconds.toString()),
+    ) { it.toTrack() }.distinctBy { it.id }
+
     private fun touch(playlistId: Long) {
         db.update("playlists", ContentValues().apply { put("updated_at", now()) },
             "id = ?", arrayOf(playlistId.toString()))

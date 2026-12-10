@@ -54,6 +54,21 @@ back sensibly to its folder structure.
   is a radio built from it: YouTube Music's radio for that song (its style, mood
   and feeling) with more by the same band threaded through, instead of the next
   search result. Skipping still goes to the next result.
+- **Songs inside long videos** — a one-hour "full album" or mix plays and
+  shows as its separate songs, everywhere: playlists, favourites, the queue,
+  shuffle. Songs come from the video's chapters or the tracklist in its
+  description; the desktop also matches the album the video comes from
+  (Deezer, Apple Music, MusicBrainz), finds the silences between songs, and
+  names what is still unnamed with Shazam. The phone asks the desktop about
+  videos it cannot work out itself. Every song can be renamed, joined with
+  the next or split at the spot that is playing. Nothing is downloaded or
+  cut: the songs stream from the original video, gaplessly.
+- **Import from Spotify** — on Android, Share a Spotify playlist or album and
+  pick Muzika; on the desktop, paste or drop the link. Each song is looked up
+  on YouTube Music (the artist must match, the length decides between
+  recordings) and you see what was found, found loosely and not found before
+  saving. Spotify shows other apps the first 100 songs; for longer playlists
+  import an [Exportify](https://exportify.net) CSV.
 - **Made for you** — your most-played artists seed radios, and the home page is
   built from them.
 - **Your library** — playlists you build, liked songs, saved albums and artists,
@@ -247,6 +262,9 @@ driven directly over its API with a token you generate yourself.
 To carry the audio as well, add a music folder in **Settings → Music** on the
 desktop and press *Copy music into the sync folder*. Your originals are never
 moved. The format is documented in [`docs/sync-format.md`](docs/sync-format.md).
+
+The songs found inside long videos travel in a second file next to it,
+`muzika-splits.json`, so a correction made on one device shows on the other.
 
 ---
 

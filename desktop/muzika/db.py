@@ -437,6 +437,82 @@ class Store:
                              (time.time(), playlist_id))
             self._maybe_commit()
 
+    # ------------------------------------------------ songs inside videos
+
+    def playlists_with_video(self, video_id: str) -> list[int]:
+        """Playlists holding a video or any song from inside it."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT DISTINCT playlist_id FROM playlist_tracks "
+                "WHERE video_id = ? OR substr(video_id, 1, ?) = ?",
+                (video_id, len(video_id) + 3, video_id + "#t=")).fetchall()
+        return [int(r["playlist_id"]) for r in rows]
+
+    def replace_playlist_tracks(self, playlist_id: int, tracks: list[dict]) -> None:
+        """Rewrite a playlist's whole track list, in one transaction."""
+        now = time.time()
+        with self._lock:
+            self._db.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?", (playlist_id,))
+            seen: set[str] = set()
+            for track in tracks:
+                if not track.get("id") or track["id"] in seen:
+                    continue
+                seen.add(track["id"])
+                self._db.execute(
+                    "INSERT INTO playlist_tracks "
+                    "(playlist_id, video_id, title, subtitle, thumb, duration, source, url, "
+                    "position, added_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (playlist_id, track["id"], track.get("title", ""), track.get("subtitle", ""),
+                     track.get("thumb"), track.get("duration", 0), track.get("source"),
+                     track.get("url"), len(seen) - 1, now))
+            self._db.execute("UPDATE playlists SET updated_at = ? WHERE id = ?", (now, playlist_id))
+            self._maybe_commit()
+
+    def favourites_with_video(self, video_id: str) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM favourites WHERE video_id = ? OR substr(video_id, 1, ?) = ? "
+                "ORDER BY added_at DESC", (video_id, len(video_id) + 3, video_id + "#t=")).fetchall()
+        out = []
+        for row in rows:
+            track = _row_to_track(row)
+            track["added_at"] = row["added_at"]
+            out.append(track)
+        return out
+
+    def replace_favourites(self, old_ids: list[str], tracks: list[dict], added_at: float) -> None:
+        """Swap some favourites for others, keeping their place in the list."""
+        with self._lock:
+            for old in old_ids:
+                self._db.execute("DELETE FROM favourites WHERE video_id = ?", (old,))
+            for n, track in enumerate(tracks):
+                self._db.execute(
+                    "INSERT OR REPLACE INTO favourites "
+                    "(video_id, title, subtitle, thumb, duration, source, url, added_at) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (track["id"], track.get("title", ""), track.get("subtitle", ""),
+                     track.get("thumb"), track.get("duration", 0), track.get("source"),
+                     track.get("url"), added_at - n * 0.001))
+            self._maybe_commit()
+
+    def long_tracks(self, min_seconds: int) -> list[dict]:
+        """Every saved or recently played track at least this long."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT video_id, title, subtitle, thumb, duration FROM playlist_tracks "
+                "WHERE duration >= ? UNION SELECT video_id, title, subtitle, thumb, duration "
+                "FROM favourites WHERE duration >= ? UNION SELECT video_id, title, subtitle, "
+                "thumb, duration FROM history WHERE duration >= ?",
+                (min_seconds, min_seconds, min_seconds)).fetchall()
+        seen: set[str] = set()
+        out = []
+        for row in rows:
+            # A song inside a video is not itself a video to look at.
+            if row["video_id"] not in seen and "#" not in row["video_id"]:
+                seen.add(row["video_id"])
+                out.append(_row_to_track(row))
+        return out
+
     def _renumber(self, playlist_id: int) -> None:
         with self._lock:
             rows = self._db.execute(

@@ -31,6 +31,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+# Naming the songs found in a long mix with no chapters, tracklist or album.
+# Without it those songs are "Part 1", "Part 2"... and everything else works.
+songs = ["shazamio>=0.9", "numpy>=1.24"]
 
 [project.urls]
 Homepage = "https://github.com/tpsvca/muzika"

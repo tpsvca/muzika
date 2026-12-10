@@ -108,7 +108,10 @@ object SongRadio {
         val wanted = songKey(seed)
         val match = Innertube.search("${seed.primaryArtist} ${seed.title}".trim(), Innertube.F_SONGS)
             .firstOrNull { it.playable && songKey(it.toTrack()) == wanted }
-        val videoId = if (seed.source == Sources.YOUTUBE) seed.id else match?.id
+        // A song inside a long video has no radio of its own either: its id
+        // is not a video YouTube knows, so it goes by the catalogue match.
+        val ownRadio = seed.source == Sources.YOUTUBE && Splits.segmentOf(seed) == null
+        val videoId = if (ownRadio) seed.id else match?.id
             ?: return@withContext emptyList()
 
         val similar = Innertube.radio(videoId, LIMIT)

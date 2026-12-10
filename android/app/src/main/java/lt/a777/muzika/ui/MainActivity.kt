@@ -40,6 +40,8 @@ class MainActivity : ComponentActivity() {
         }
         ensureStorageAccess()
         Launch.request(intent?.getStringExtra("destination"))
+        // Not again after a rotation: the import already holds its state.
+        if (savedInstanceState == null) handleShare(intent)
 
         setContent {
             MuzikaTheme { Surface { MuzikaRoot() } }
@@ -50,6 +52,19 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         Launch.request(intent.getStringExtra("destination"))
+        handleShare(intent)
+    }
+
+    /**
+     * Text shared to Muzika - Spotify's Share sheet sends a playlist's link -
+     * opens the import. Anything else opens it too, saying what it takes.
+     */
+    private fun handleShare(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        // Reopened from Recents: the share was handled the first time.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() ?: ""
+        SpotifyImporter.open(text, shared = true)
     }
 
     /**

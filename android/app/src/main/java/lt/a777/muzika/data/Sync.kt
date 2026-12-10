@@ -146,6 +146,9 @@ object Sync {
     // One transaction for the whole import: a commit per row means an fsync
     // per row, which is what made a large library slow to take in.
     fun apply(payload: JSONObject): Report = Store.transaction { applyInTransaction(payload) }
+        // Lists that just arrived may hold long videos: look inside them, and
+        // put the ones already split in line with their songs.
+        .also { if (it.ok) SplitStore.libraryChanged() }
 
     private fun applyInTransaction(payload: JSONObject): Report {
         val existing = Store.playlists().associateBy { it.name.lowercase() }

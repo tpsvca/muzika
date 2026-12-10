@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import lt.a777.muzika.data.SplitStore
 import lt.a777.muzika.data.Store
 import lt.a777.muzika.data.Sync
 import lt.a777.muzika.data.Track
@@ -47,10 +48,12 @@ fun LibraryScreen(version: Int, nav: Nav) {
     var newPlaylist by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(version) {
+    // Songs inside long videos rewrite the saved lists, and the history's
+    // whole videos show as their songs: both are reasons to read again.
+    LaunchedEffect(version, SplitStore.version) {
         withContext(Dispatchers.IO) {
             val p = Store.playlists()
-            val s = Store.songs()
+            val s = SplitStore.expand(Store.songs()).distinctBy { it.id }
             val ar = Store.artists()
             val al = Store.albums()
             val f = Store.favourites()
@@ -149,6 +152,9 @@ fun LibraryScreen(version: Int, nav: Nav) {
                     fontWeight = FontWeight.Bold)
             },
             actions = {
+                IconButton(onClick = { SpotifyImporter.open() }) {
+                    Icon(Icons.Rounded.Download, "Import from Spotify")
+                }
                 IconButton(onClick = { newPlaylist = true }) {
                     Icon(Icons.Rounded.Add, "New playlist", modifier = Modifier.size(28.dp))
                 }
@@ -271,6 +277,7 @@ private fun TrackList(
     empty: @Composable () -> Unit,
 ) {
     if (tracks.isEmpty()) { empty(); return }
+    LaunchedEffect(tracks) { SplitStore.look(tracks) }
     val scope = rememberCoroutineScope()
     LazyColumn(Modifier.fillMaxSize()) {
         item {

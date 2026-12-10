@@ -24,11 +24,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import lt.a777.muzika.data.SplitStore
 import lt.a777.muzika.data.Store
 import lt.a777.muzika.data.Track
 import lt.a777.muzika.sources.SongRadio
 import lt.a777.muzika.sources.Sources
+import lt.a777.muzika.sources.Splits
 import lt.a777.muzika.widget.NowPlayingWidget
+
+private const val TAG = "MuzikaPlayer"
 
 /** How long a track may fail to advance before it is treated as stalled. */
 private const val STALL_TIMEOUT_MS = 12_000L
@@ -41,6 +45,13 @@ private const val FOLLOW_TICKS = 8
 
 /** Marks the stand-in item a [MuzikaPlayer.cue] puts in ExoPlayer. */
 private object CueTag
+
+/**
+ * A song inside a video that ends this close to the end of the video's stream
+ * is left to ExoPlayer's own end of item, which crosses into a lined-up next
+ * track without a gap.
+ */
+private const val STREAM_END_SLACK_MS = 1_000L
 
 const val REPEAT_NONE = 0
 const val REPEAT_ALL = 1
@@ -126,6 +137,8 @@ object MuzikaPlayer {
     private var saveTicks = 0
     /** Counts tick() passes between looks at the handoff file while paused. */
     private var followTicks = 0
+    /** The short wait for the exact end of a song inside a video; see [checkSongEnd]. */
+    private var songEndJob: kotlinx.coroutines.Job? = null
 
     /**
      * Whether the app is on screen. Taking over another device's session
@@ -197,7 +210,7 @@ object MuzikaPlayer {
     val hasNext: Boolean
         get() = repeat != REPEAT_NONE || cursor + 1 < order.size
     val hasPrevious: Boolean
-        get() = cursor > 0 || (exo?.currentPosition ?: 0) > 5000
+        get() = cursor > 0 || trackPositionMs() > 5000
 
     /**
      * True when a restored track is showing but nothing is loaded to play it:
@@ -209,6 +222,318 @@ object MuzikaPlayer {
     /** ExoPlayer holds the silent stand-in from [cue], not a real stream. */
     private val cued: Boolean
         get() = exo?.currentMediaItem?.localConfiguration?.tag === CueTag
+
+    // ------------------------------------------------ songs inside long videos
+    //
+    // A song inside a long video (Splits) plays as a stretch of its video's
+    // stream. Consecutive songs of one video are NOT separate clipped media
+    // items: with YouTube's Opus audio every clip start flushes the decoder
+    // and leaves an audible gap. Instead ExoPlayer holds the video itself,
+    // un-clipped; starting a song is a seek to its start, and the next song
+    // of the same video that starts where this one ends is no seek and no
+    // reload at all - only the metadata changes (replaceMediaItem with the
+    // same URI is applied in place by Media3, without touching playback).
+    // The end of a song is watched for in [checkSongEnd], since the stream
+    // itself never signals it.
+    //
+    // Every position shown, saved or handed off counts from the song's own
+    // start; only the calls into ExoPlayer deal in the whole video.
+
+    /** Where a song sits in its video, or null for a track played whole. */
+    private fun window(track: Track?): Splits.Segment? = Splits.segmentOf(track)
+
+    /** Where [track] starts in the stream it plays from. */
+    private fun startOffset(track: Track): Long = window(track)?.startMs ?: 0L
+
+    /**
+     * The current track, if it is what ExoPlayer actually holds - not while
+     * its stream is still being fetched with the previous one still loaded.
+     */
+    private fun loadedTrack(): Track? {
+        val track = current ?: return null
+        val item = exo?.currentMediaItem ?: return null
+        return track.takeIf { item.mediaId == it.id && item.localConfiguration?.tag !== CueTag }
+    }
+
+    /** The clip start of the item ExoPlayer holds: a lined-up song begins at its own start. */
+    private fun clipStartMs(player: ExoPlayer): Long =
+        player.currentMediaItem?.clippingConfiguration?.startPositionMs ?: 0L
+
+    /** Position in the whole stream - for a song, in its video. */
+    private fun streamPositionMs(player: ExoPlayer): Long =
+        clipStartMs(player) + player.currentPosition.coerceAtLeast(0)
+
+    /** How far into the current track playback is, counted from the track's (the song's) own start. */
+    internal fun trackPositionMs(): Long {
+        val player = exo ?: return if (current != null) resumeAtMs else 0L
+        if (cued) return player.currentPosition.coerceAtLeast(0)
+        if (needsLoad) return resumeAtMs
+        val track = loadedTrack() ?: return resumeAtMs     // the next one is still resolving
+        val window = window(track) ?: return player.currentPosition.coerceAtLeast(0)
+        return (streamPositionMs(player) - window.startMs).coerceIn(0, window.lengthMs)
+    }
+
+    /** The current track's length: a song's own, never its video's. */
+    internal fun trackDurationMs(): Long {
+        window(current)?.let { return it.lengthMs }
+        val raw = exo?.duration ?: C.TIME_UNSET
+        return if (raw > 0) raw else durationMs
+    }
+
+    /** Like [trackDurationMs], but unknown stays unknown (C.TIME_UNSET), as Media3 expects. */
+    internal fun sessionDurationMs(): Long = window(current)?.lengthMs ?: (exo?.duration ?: C.TIME_UNSET)
+
+    /** Buffered up to, counted like [trackPositionMs]. For the media session. */
+    internal fun trackBufferedMs(): Long {
+        val player = exo ?: return 0L
+        val track = loadedTrack()
+        val window = window(track) ?: return player.bufferedPosition
+        return (clipStartMs(player) + player.bufferedPosition - window.startMs).coerceIn(0, window.lengthMs)
+    }
+
+    /** Whether [next] plays from the same stream as [now]: songs of one video. */
+    private fun sameStream(now: Track?, next: Track?): Boolean {
+        if (now == null || next == null) return false
+        if (Splits.segmentOf(now) == null && Splits.segmentOf(next) == null) return false
+        return Splits.parentId(now) == Splits.parentId(next)
+    }
+
+    /** What plays after the current track, if anything. */
+    private fun followingTrack(): Track? =
+        followingIndex()?.let { order.getOrNull(it) }?.let { queue.getOrNull(it) }
+
+    /**
+     * Called every tick while playing: has the current song inside a video
+     * reached its end? Within the last 700 ms a timer is set for the exact
+     * moment, so the next song's title changes on the beat rather than up to
+     * half a second late, and a jump to a song elsewhere is not preceded by a
+     * snatch of whatever comes next in the video.
+     */
+    private fun checkSongEnd() {
+        val player = exo ?: return
+        val track = loadedTrack() ?: return
+        val window = window(track) ?: return
+        if (!player.isPlaying || recovering || songEndJob?.isActive == true) return
+        val now = streamPositionMs(player)
+        if (now < window.startMs - 1_500) return          // not inside this song at all
+        var end = window.endMs
+        val streamLength = player.duration.takeIf { it > 0 }?.let { it + clipStartMs(player) }
+        if (streamLength != null && end >= streamLength - STREAM_END_SLACK_MS) {
+            // The video's last song. ExoPlayer's own end of item crosses into
+            // a lined-up next track gaplessly; only a repeat or another song
+            // of this same video has to be done by hand, just before the end.
+            if (repeat != REPEAT_ONE && !sameStream(track, followingTrack())) return
+            end = streamLength - 250
+        }
+        val remaining = end - now
+        if (remaining <= 20) {
+            songEnded()
+        } else if (remaining < 700) {
+            songEndJob = scope.launch {
+                kotlinx.coroutines.delay(remaining)
+                songEndJob = null
+                if (loadedTrack()?.id == track.id) checkSongEnd()
+            }
+        }
+    }
+
+    private fun songEnded() {
+        songEndJob?.cancel(); songEndJob = null
+        android.util.Log.d(TAG, "song ended: ${current?.id} at ${exo?.let { streamPositionMs(it) }} ms")
+        if (repeat == REPEAT_ONE) { seekTo(0); return }
+        next(user = false)
+        // Whatever follows needs its stream fetched first: meanwhile the old
+        // item would play on into the video's next song. Silent until it lands.
+        if (loading && loadedTrack() == null) exo?.volume = 0f
+    }
+
+    /**
+     * Move to [track] inside the stream ExoPlayer already holds - another song
+     * of the same video. Nothing at all when it follows on from where playback
+     * is; a seek when it does not (shuffle, skipping). Returns false when a
+     * normal load is needed.
+     */
+    private fun switchInStream(track: Track, startAtMs: Long): Boolean {
+        val player = exo ?: return false
+        if (needsLoad || recovering) return false
+        val item = player.currentMediaItem ?: return false
+        if (item.localConfiguration?.tag === CueTag) return false
+        if (Splits.segmentOf(track) == null && !item.mediaId.contains("#t=")) return false
+        if (Splits.videoOf(item.mediaId) != Splits.parentId(track)) return false
+        if (player.playbackState == Player.STATE_IDLE || player.playbackState == Player.STATE_ENDED) return false
+        val clip = clipStartMs(player)
+        val target = startOffset(track) + startAtMs
+        if (target < clip) return false             // before a lined-up song's clip: needs the whole video
+        songEndJob?.cancel(); songEndJob = null
+        resolveToken++                              // an older load still resolving is superseded
+        loading = false
+        dropQueuedNext()
+        retagCurrent(track)
+        val seek = kotlin.math.abs(streamPositionMs(player) - target) > 1_500
+        android.util.Log.d(TAG, "in-stream: ${track.id} at ${streamPositionMs(player)} ms, " +
+            if (seek) "seek to $target" else "no seek")
+        if (seek) player.seekTo(target - clip)
+        player.volume = 1f
+        ensureService()
+        player.play()
+        durationMs = trackDurationMs()
+        positionMs = trackPositionMs()
+        scope.launch(Dispatchers.IO) { Store.recordPlay(track) }
+        prefetchNext()
+        return true
+    }
+
+    /**
+     * Give the item ExoPlayer is playing [track]'s id and metadata, in place.
+     * Same URI, so Media3 updates it without interrupting playback; the
+     * notification, lock screen and widget follow.
+     */
+    private fun retagCurrent(track: Track) {
+        val player = exo ?: return
+        val item = player.currentMediaItem ?: return
+        val meta = item.mediaMetadata
+        if (item.mediaId == track.id && meta.title?.toString() == track.title &&
+            meta.artist?.toString() == track.artist) return
+        player.replaceMediaItem(player.currentMediaItemIndex,
+            item.buildUpon().setMediaId(track.id).setMediaMetadata(metadata(track)).build())
+    }
+
+    /**
+     * Cross into the item already lined up in ExoPlayer, when it is the one
+     * the cursor moved to - a song's end, or a skip, without fetching
+     * anything or leaving a moment of the old stream audible.
+     */
+    private fun crossToLinedUp(): Boolean {
+        val player = exo ?: return false
+        val lined = queuedNext ?: return false
+        if (lined != cursor || player.mediaItemCount <= player.currentMediaItemIndex + 1) return false
+        val track = order.getOrNull(cursor)?.let { queue.getOrNull(it) } ?: return false
+        android.util.Log.d(TAG, "crossing into the lined-up ${track.id}")
+        queuedNext = null
+        resolveToken++
+        loading = false
+        songEndJob?.cancel(); songEndJob = null
+        player.seekTo(player.currentMediaItemIndex + 1, 0)
+        if (player.currentMediaItemIndex == 1) player.removeMediaItem(0)
+        player.volume = 1f
+        ensureService()
+        player.play()
+        scope.launch(Dispatchers.IO) { Store.recordPlay(track) }
+        prefetchNext()
+        return true
+    }
+
+    /**
+     * The songs of a video just became known (or were edited): put them in
+     * the queue in place of the whole video, like the desktop's
+     * `apply_splits`. If that video is playing, it carries on without a break
+     * - the same stream keeps playing and the current track becomes whichever
+     * song is at the current spot. Returns whether anything changed.
+     */
+    fun applySplits(videoId: String, entry: Splits.Entry): Boolean {
+        if (queue.isEmpty()) return false
+        val newQueue = mutableListOf<Track>()
+        val mapping = HashMap<Int, List<Int>>()
+        val placed = HashMap<String, Int>()
+        queue.forEachIndexed { index, item ->
+            if (item.id == videoId || Splits.parentId(item) == videoId) {
+                val replaced = Splits.rewrite(listOf(item), videoId, entry) ?: listOf(item)
+                mapping[index] = replaced.map { track ->
+                    placed.getOrPut(track.id) { newQueue.add(track); newQueue.size - 1 }
+                }
+            } else {
+                mapping[index] = listOf(newQueue.size)
+                newQueue.add(item)
+            }
+        }
+        if (newQueue == queue) return false
+
+        val old = current
+        val wasLoaded = loadedTrack() != null
+        // Where playback is in the whole video, so the song there carries on.
+        val absolute = old?.takeIf { Splits.parentId(it) == videoId }
+            ?.let { startOffset(it) + trackPositionMs() }
+        val newOrder = mutableListOf<Int>()
+        val used = HashSet<Int>()
+        var newCursor = -1
+        order.forEachIndexed { position, oldIndex ->
+            val picks = mapping[oldIndex].orEmpty().filter { it !in used }
+            if (position == cursor) {
+                newCursor = newOrder.size
+                if (absolute != null && picks.size > 1) {
+                    val at = picks.indexOfFirst { (Splits.segmentOf(newQueue[it])?.endMs ?: 0L) > absolute }
+                    newCursor += if (at < 0) picks.size - 1 else at
+                } else if (picks.isEmpty()) {
+                    newCursor = maxOf(0, newOrder.size - 1)
+                }
+            }
+            newOrder.addAll(picks)
+            used.addAll(picks)
+        }
+        if (shuffle && newCursor in newOrder.indices) {
+            val upcoming = newOrder.subList(newCursor + 1, newOrder.size).shuffled()
+            newOrder.subList(newCursor + 1, newOrder.size).clear()
+            newOrder.addAll(upcoming)
+        }
+        // "Split here" leaves playback at the very start of a new song that no
+        // list holds yet - the queue had only the song it was cut from, which
+        // has now ended. Playback is in the new one, so it joins the queue
+        // right after that song and becomes current; the music never stops.
+        if (absolute != null && entry.split && newCursor in newOrder.indices) {
+            val here = Splits.songsAsTracks(Splits.videoTrack(videoId, entry), entry)[Splits.songAt(entry, absolute)]
+            val atCursor = newQueue[newOrder[newCursor]]
+            // (Compared by the entry, not the track: a track's end is rounded
+            // to whole seconds and can sit just past the cut.)
+            if (Splits.segmentOf(atCursor)?.videoId == videoId && atCursor.id != here.id &&
+                newQueue.none { it.id == here.id }) {
+                newQueue.add(here.copy(thumb = atCursor.thumb ?: here.thumb, album = atCursor.album ?: here.album))
+                newOrder.add(newCursor + 1, newQueue.size - 1)
+                newCursor += 1
+            }
+        }
+        dropQueuedNext()
+        songEndJob?.cancel(); songEndJob = null
+        queue = newQueue
+        order = newOrder
+        cursor = if (newOrder.isEmpty()) -1 else minOf(newCursor, newOrder.size - 1)
+        val now = order.getOrNull(cursor)?.let { queue.getOrNull(it) }
+        if (absolute != null && now != null && Splits.parentId(now) == videoId) {
+            if (wasLoaded) {
+                // Playing: same stream, new name. Positions now count from the song.
+                current = now
+                retagCurrent(now)
+            } else {
+                // Restored, parked or still resolving: the saved spot was in the old track.
+                resumeAtMs = (absolute - startOffset(now)).coerceAtLeast(0)
+                positionMs = resumeAtMs
+            }
+        }
+        // Only a device that is playing speaks for the session: songs found
+        // for a paused or restored queue must not take it from the desktop.
+        val quiet = !isPlaying
+        val changedAt = localChangedAt
+        saveQueue(handoff = !quiet)
+        queueView = order.mapNotNull { queue.getOrNull(it) }
+        queueIndex = cursor
+        current = order.getOrNull(cursor)?.let { queue.getOrNull(it) }
+        notifyWidget()
+        durationMs = trackDurationMs()
+        positionMs = trackPositionMs()
+        savePosition(handoff = !quiet)
+        // Nothing was done here that makes this device's session newer.
+        if (quiet) localChangedAt = changedAt
+        if (needsLoad) cue()
+        prefetchNext()
+        return true
+    }
+
+    /** A queue taken in from disk or another device, brought in line with the songs known here. */
+    private fun applyKnownSplits() {
+        for (vid in queue.map { Splits.parentId(it) }.distinct()) {
+            val entry = SplitStore.entry(vid) ?: continue
+            if (entry.status == Splits.DONE || entry.status == Splits.NONE) applySplits(vid, entry)
+        }
+    }
 
     /**
      * Read back what was playing before the process died, once.
@@ -253,6 +578,7 @@ object MuzikaPlayer {
         queueIndex = cursor
         current = order.getOrNull(cursor)?.let { queue.getOrNull(it) }
         localChangedAt = saved.savedAt
+        applyKnownSplits()
         cue()
     }
 
@@ -294,6 +620,7 @@ object MuzikaPlayer {
         // Never meant to be heard; a stand-in that played would also claim
         // the session for this phone and send it to the other devices.
         player.playWhenReady = false
+        player.volume = 1f
         player.setMediaSource(silence, resumeAtMs.coerceIn(0, length - 1))
         player.prepare()
     }
@@ -358,7 +685,7 @@ object MuzikaPlayer {
                 override fun onPlaybackStateChanged(state: Int) {
                     if (state == Player.STATE_ENDED) next(user = false)
                     if (state == Player.STATE_READY) {
-                        durationMs = player.duration.coerceAtLeast(0)
+                        durationMs = trackDurationMs().coerceAtLeast(0)
                         retriedCurrent = false
                     }
                     // Buffering is shown, so a stalled stream never looks like
@@ -408,7 +735,7 @@ object MuzikaPlayer {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    onStreamError(player.currentPosition)
+                    onStreamError(trackPositionMs())
                 }
             })
         }
@@ -423,10 +750,14 @@ object MuzikaPlayer {
         scope.launch {
             while (true) {
                 exo?.takeUnless { needsLoad }?.let { player ->
-                    val position = player.currentPosition.coerceAtLeast(0)
+                    val position = trackPositionMs()
                     positionMs = position
-                    if (player.duration > 0) durationMs = player.duration
+                    trackDurationMs().takeIf { it > 0 }?.let { durationMs = it }
                     watchForStall(position)
+                    checkSongEnd()
+                    // A song that ended while the next stream was fetched went
+                    // quiet; once that stream is in, it is heard again.
+                    if (player.volume < 1f && loadedTrack() != null) player.volume = 1f
                     countHeard()
                     // The widget's progress bar has to be pushed to the
                     // launcher; every 500ms would be wasteful, so it moves in
@@ -581,8 +912,11 @@ object MuzikaPlayer {
         }
         val index = followingIndex() ?: return
         val track = order.getOrNull(index)?.let { queue.getOrNull(it) } ?: return
+        // The next song of the video already playing plays on from the same
+        // stream - see [switchInStream] - and needs no item of its own.
+        if (sameStream(current, track)) return
         val url = Sources.cachedUrl(track) ?: return
-        player.addMediaItem(mediaItem(track, url))
+        player.addMediaItem(mediaItem(track, url, clipped = true))
         queuedNext = index
     }
 
@@ -597,12 +931,28 @@ object MuzikaPlayer {
         }
     }
 
-    /** One place that builds the media item, so recovery cannot drift from it. */
-    private fun mediaItem(track: Track, url: String): MediaItem = MediaItem.Builder()
-        .setUri(url)
-        .setMediaId(track.id)
-        .setMediaMetadata(metadata(track))
-        .build()
+    /**
+     * One place that builds the media item, so recovery cannot drift from it.
+     *
+     * A song inside a video is normally its whole video, started at the song
+     * by position. [clipped] is for one lined up as the next item: ExoPlayer
+     * starts that at 0, so its clip starts at the song (never ends: the song's
+     * end is watched for, and the next song of the video plays on from it).
+     */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private fun mediaItem(track: Track, url: String, clipped: Boolean = false): MediaItem =
+        MediaItem.Builder()
+            .setUri(url)
+            .setMediaId(track.id)
+            .setMediaMetadata(metadata(track))
+            .also { builder ->
+                val start = startOffset(track)
+                if (clipped && start > 0) {
+                    builder.setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder().setStartPositionMs(start).build())
+                }
+            }
+            .build()
 
     private fun metadata(track: Track): MediaMetadata = MediaMetadata.Builder()
         .setTitle(track.title)
@@ -629,6 +979,13 @@ object MuzikaPlayer {
             return
         }
         errorText = "Could not play “${current?.title.orEmpty()}”"
+        // The songs of one video share its stream: if it cannot be had, none
+        // of them can. Skip past all of them at once rather than failing
+        // through a 26-song mix one song at a time.
+        val failed = current?.takeIf { Splits.segmentOf(it) != null }?.let { Splits.parentId(it) }
+        while (failed != null && cursor + 1 < order.size &&
+            Splits.parentId(queue[order[cursor + 1]]) == failed
+        ) cursor++
         next(user = false)
     }
 
@@ -674,7 +1031,8 @@ object MuzikaPlayer {
                 return@launch
             }
             queuedNext = null
-            exo?.setMediaItem(mediaItem(track, url), resumeAt)
+            exo?.setMediaItem(mediaItem(track, url), startOffset(track) + resumeAt)
+            exo?.volume = 1f
             exo?.prepare()
             exo?.play()
         }
@@ -693,6 +1051,9 @@ object MuzikaPlayer {
         heardMs += 500
         if (songRadioAsked == track.id) return
         if (!SongRadio.isSearchSource(source) || repeat == REPEAT_ONE) return
+        // A mix found by searching plays on as a mix: its next song is not
+        // replaced by a radio.
+        if (sameStream(track, followingTrack())) return
         val duration = durationMs.takeIf { it > 0 } ?: (track.duration * 1000L)
         if (!SongRadio.heardEnough(heardMs, duration)) return
         songRadioAsked = track.id
@@ -743,8 +1104,16 @@ object MuzikaPlayer {
 
     fun setQueue(tracks: List<Track>, start: Int? = null, shuffled: Boolean? = null,
                  sourceId: String? = null) {
-        val playable = tracks.filter { it.id.isNotEmpty() }
+        // A long video plays as its songs (decision D2), shuffled with
+        // everything else; one not looked at yet is looked at first.
+        tracks.getOrNull(start ?: -1)?.takeIf { SplitStore.pending(it) }?.let {
+            notice = "Finding the songs in \u201c${it.title}\u201d\u2026"
+        }
+        val (expanded, from) = SplitStore.expandToPlay(tracks, start)
+        val kept = expanded.withIndex().filter { it.value.id.isNotEmpty() }
+        val playable = kept.map { it.value }
         if (playable.isEmpty()) return
+        val start = from?.let { at -> kept.indexOfFirst { it.index >= at }.takeIf { it >= 0 } }
         queue = playable
         source = sourceId
         val useShuffle = shuffled ?: shuffle
@@ -765,7 +1134,7 @@ object MuzikaPlayer {
     }
 
     fun append(tracks: List<Track>) {
-        val playable = tracks.filter { it.id.isNotEmpty() }
+        val playable = SplitStore.expandToPlay(tracks, null).first.filter { it.id.isNotEmpty() }
         if (playable.isEmpty()) return
         val base = queue.size
         queue = queue + playable
@@ -778,10 +1147,14 @@ object MuzikaPlayer {
     }
 
     fun playNext(track: Track) {
-        queue = queue + track
-        order.add((cursor + 1).coerceAtMost(order.size), queue.size - 1)
+        val songs = SplitStore.expandToPlay(listOf(track), null).first
+        val base = queue.size
+        queue = queue + songs
+        order.addAll((cursor + 1).coerceIn(0, order.size), songs.indices.map { base + it })
+        dropQueuedNext()
         saveQueue()
         publishQueue()
+        prefetchNext()
     }
 
     fun jumpTo(position: Int) {
@@ -830,8 +1203,7 @@ object MuzikaPlayer {
         if (handoff) scheduleHandoff()
     }
 
-    private fun currentPosition(): Long =
-        (if (needsLoad) resumeAtMs else exo?.currentPosition ?: positionMs).coerceAtLeast(0)
+    private fun currentPosition(): Long = trackPositionMs().coerceAtLeast(0)
 
     /**
      * Tell the other devices what is playing, a moment after it settles.
@@ -891,7 +1263,7 @@ object MuzikaPlayer {
     fun next(user: Boolean = true) {
         if (user && !isPlaying) followOtherDevice(announce = true)
         if (order.isEmpty()) return
-        if (repeat == REPEAT_ONE && !user) { exo?.seekTo(0); exo?.play(); return }
+        if (repeat == REPEAT_ONE && !user) { seekTo(0); exo?.play(); return }
         // Reached only when the radio's first stream was not ready in time to
         // be lined up; the usual way in is the transition in the listener.
         if (!user && startSongRadio()) { loadCurrent(); return }
@@ -905,8 +1277,8 @@ object MuzikaPlayer {
     fun previous() {
         if (!isPlaying) followOtherDevice(announce = true)
         if (needsLoad && resumeAtMs > 5000) { loadCurrent(); return }
-        if ((exo?.currentPosition ?: 0) > 5000) { exo?.seekTo(0); return }
-        if (cursor > 0) { cursor--; loadCurrent() } else exo?.seekTo(0)
+        if (trackPositionMs() > 5000) { seekTo(0); return }
+        if (cursor > 0) { cursor--; loadCurrent() } else seekTo(0)
     }
 
     fun seekTo(ms: Long) {
@@ -916,7 +1288,17 @@ object MuzikaPlayer {
             if (cued) exo?.seekTo(resumeAtMs)   // so the notification's bar moves too
             return
         }
-        exo?.seekTo(ms.coerceAtLeast(0))
+        val player = exo ?: return
+        val track = loadedTrack()
+        val window = window(track)
+        if (track == null || window == null) { player.seekTo(ms.coerceAtLeast(0)); return }
+        // A song: the same spot in its video, never past the song's own end.
+        val target = window.startMs + ms.coerceIn(0, (window.lengthMs - 500).coerceAtLeast(0))
+        val clip = clipStartMs(player)
+        if (target < clip) { loadCurrent(target - window.startMs); return }   // before a lined-up clip
+        songEndJob?.cancel(); songEndJob = null
+        player.seekTo(target - clip)
+        positionMs = trackPositionMs()
     }
 
     /** Named to avoid clashing with the JVM setter of the `shuffle` property. */
@@ -959,17 +1341,27 @@ object MuzikaPlayer {
         // second or two does not lose a restored spot.
         resumeAtMs = startAtMs
         publishQueue()
+        // Another song of the video already playing: no fetch, often no seek.
+        if (switchInStream(track, startAtMs)) return
+        if (startAtMs == 0L && crossToLinedUp()) return
         loading = true
         resolveToken++
         val token = resolveToken
+        // Where in its stream it starts: for a song, a spot in the video.
+        val streamStart = startOffset(track) + startAtMs
 
         scope.launch {
             val url = withContext(Dispatchers.IO) { Sources.resolve(track) }
             if (token != resolveToken) return@launch
             loading = false
+            // The video's songs may have become known while its stream was
+            // fetched (the same page lists the chapters): play the song now
+            // standing where the video was.
+            val playing = order.getOrNull(cursor)?.let { queue.getOrNull(it) }
+                ?.takeIf { Splits.parentId(it) == Splits.parentId(track) } ?: track
             if (!wantsPlay) {
                 // Paused while it was being fetched: stay on it, silent.
-                park(startAtMs)
+                park((streamStart - startOffset(playing)).coerceAtLeast(0))
                 return@launch
             }
             if (url == null) {
@@ -979,10 +1371,12 @@ object MuzikaPlayer {
             }
             ensureService()
             queuedNext = null
-            exo?.setMediaItem(mediaItem(track, url), startAtMs)
+            android.util.Log.d(TAG, "load: ${playing.id} from $streamStart ms")
+            exo?.setMediaItem(mediaItem(playing, url), streamStart)
+            exo?.volume = 1f
             exo?.prepare()
             exo?.play()
-            withContext(Dispatchers.IO) { Store.recordPlay(track) }
+            withContext(Dispatchers.IO) { Store.recordPlay(playing) }
             prefetchNext()
         }
     }

@@ -72,6 +72,9 @@ object Discover {
         val seedTracks = mutableListOf<Track>()
         val usedArtists = mutableSetOf<String>()
         for (track in history) {
+            // A song inside a long video has no radio of its own (its id is
+            // not a YouTube video); the whole mix would only seed more mixes.
+            if (Splits.segmentOf(track) != null || Splits.isLong(track)) continue
             val artist = track.primaryArtist.lowercase()
             if (artist.isEmpty() || !usedArtists.add(artist)) continue
             seedTracks.add(track)
@@ -136,6 +139,7 @@ object Discover {
             ?: Store.history(10).randomOrNull()
             ?: Store.favourites().randomOrNull()
             ?: return@withContext emptyList()
-        Innertube.radio(seed.id).ifEmpty { listOf(seed) }
+        // A song inside a long video seeds from its video, never from "VIDEO#t=N".
+        Innertube.radio(Splits.parentId(seed)).ifEmpty { listOf(seed) }
     }
 }

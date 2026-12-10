@@ -395,6 +395,11 @@ class SearchPage(BasePage):
         if not query:
             self.show_recent()
             return
+        from . import importer
+        if importer.parse_link(query):
+            # A pasted Spotify link is a playlist to bring over, not a search.
+            self.ctx.import_spotify(query)
+            return
         self._filter_bar.set_visible(True)
         self.ctx.store.record_search(query)
         generation = self._latest.begin()
@@ -532,10 +537,20 @@ class DetailPage(BasePage):
         tasks.run_async(self._fetch, self._render,
                         lambda exc: self.show_error(str(exc), self._retry))
 
+    def refresh_songs(self) -> None:
+        """A long video on this page was split: draw its songs."""
+        from . import splits
+        tracks = (self._detail or {}).get("tracks") or []
+        if any(splits.is_long(t) for t in tracks):
+            self._drop_handlers()
+            self._render(self._detail)
+
     def _render(self, detail: dict) -> None:
         self._detail = detail
         self.set_title(detail.get("title") or "")
-        tracks = detail.get("tracks") or []
+        # Long videos appear as their songs, so Play and Shuffle work song by
+        # song across the whole page.
+        tracks = self.ctx.splits.expand(detail.get("tracks") or [])[0]
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         outer.set_margin_top(12)

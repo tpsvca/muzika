@@ -42,7 +42,7 @@ class LibraryPage(BasePage):
 
     def reload(self) -> None:
         self._fill_local_playlists()
-        self._fill_songs("favourites", self.ctx.store.favourites(),
+        self._fill_songs("favourites", self.ctx.splits.expand(self.ctx.store.favourites())[0],
                          "No favourites yet", "Star a song to keep it here.",
                          "starred-symbolic")
         self._fill_songs("history", self.ctx.store.history(),
@@ -134,7 +134,15 @@ class LibraryPage(BasePage):
             button.add_css_class("suggested-action")
             button.set_halign(Gtk.Align.CENTER)
             button.connect("clicked", lambda _b: self.ctx.new_playlist())
-            page.set_child(button)
+            imports = Gtk.Button(label="Import from Spotify")
+            imports.add_css_class("pill")
+            imports.set_halign(Gtk.Align.CENTER)
+            imports.connect("clicked", lambda _b: self.ctx.import_spotify())
+            buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12,
+                              halign=Gtk.Align.CENTER)
+            buttons.append(button)
+            buttons.append(imports)
+            page.set_child(buttons)
             slot.set_child(page)
             return
 
@@ -144,7 +152,14 @@ class LibraryPage(BasePage):
         new_button.add_css_class("flat")
         new_button.set_tooltip_text("New playlist")
         new_button.connect("clicked", lambda _b: self.ctx.new_playlist())
-        group.set_header_suffix(new_button)
+        import_button = Gtk.Button.new_from_icon_name("emblem-shared-symbolic")
+        import_button.add_css_class("flat")
+        import_button.set_tooltip_text("Import a playlist from Spotify")
+        import_button.connect("clicked", lambda _b: self.ctx.import_spotify())
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        header.append(import_button)
+        header.append(new_button)
+        group.set_header_suffix(header)
 
         for entry in entries:
             row = Adw.ActionRow()

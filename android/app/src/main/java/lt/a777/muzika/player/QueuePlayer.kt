@@ -44,6 +44,17 @@ class QueuePlayer(inner: Player) : ForwardingPlayer(inner) {
     override fun seekTo(positionMs: Long) = MuzikaPlayer.seekTo(positionMs)
     override fun stop() = MuzikaPlayer.dismiss()
 
+    // A song inside a long video plays from its video's stream, but the
+    // notification, lock screen and car show the song: its own length, and
+    // the position counted from its own start. See MuzikaPlayer.trackPositionMs.
+    override fun getCurrentPosition(): Long = MuzikaPlayer.trackPositionMs()
+    override fun getContentPosition(): Long = MuzikaPlayer.trackPositionMs()
+    override fun getDuration(): Long = MuzikaPlayer.sessionDurationMs()
+    override fun getContentDuration(): Long = MuzikaPlayer.sessionDurationMs()
+    override fun getBufferedPosition(): Long = MuzikaPlayer.trackBufferedMs()
+    override fun getContentBufferedPosition(): Long = MuzikaPlayer.trackBufferedMs()
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) = MuzikaPlayer.seekTo(positionMs)
+
     override fun seekToNext() = MuzikaPlayer.next()
     override fun seekToNextMediaItem() = MuzikaPlayer.next()
     override fun seekToPrevious() = MuzikaPlayer.previous()

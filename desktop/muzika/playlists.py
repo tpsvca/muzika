@@ -180,13 +180,19 @@ class LocalPlaylistPage(BasePage):
 
     # ------------------------------------------------------------------ views
 
+    def refresh_songs(self) -> None:
+        from . import splits
+        data = self.ctx.store.playlist(self._playlist_id)
+        if data and any(splits.is_long(t) or splits.segment_of(t) for t in data["tracks"]):
+            self.reload()
+
     def reload(self) -> None:
         data = self.ctx.store.playlist(self._playlist_id)
         if data is None:
             self.show_error("This playlist no longer exists.")
             return
         self.set_title(data["title"])
-        tracks = data["tracks"]
+        tracks = self.ctx.splits.expand(data["tracks"])[0]
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         outer.set_margin_top(12)

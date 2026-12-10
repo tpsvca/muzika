@@ -11,7 +11,7 @@ import gi
 gi.require_version("Gst", "1.0")
 from gi.repository import GLib, GObject, Gst  # noqa: E402
 
-from . import radio as radio_mod, session, tasks  # noqa: E402
+from . import radio as radio_mod, session, splits, tasks  # noqa: E402
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +115,13 @@ class Player(GObject.Object):
         self._heard_track: str | None = None
         self._song_radio: tuple[str, list[dict]] | None = None
         self._song_radio_asked: str | None = None
+        # The video whose stream is in the pipeline. A song inside a video is a
+        # stretch of that one stream, so moving to another song of the same
+        # video is a seek - or, for the very next song, nothing at all - and
+        # never a fresh fetch. That is what makes a split mix play gaplessly.
+        self._pipeline_parent: str | None = None
+        self._end_timer = 0
+        self._seek_guard: tuple[int, float] | None = None  # see _landed()
 
         GLib.timeout_add(500, self._tick)
         self._restore()
@@ -259,6 +266,8 @@ class Player(GObject.Object):
     def clear(self) -> None:
         self._intended_playing = False
         self._bin.set_state(Gst.State.NULL)
+        self._pipeline_parent = None
+        self._seek_guard = None
         self._queue, self._order, self._cursor = [], [], -1
         self._loaded = False
         self._resume_ns = 0
@@ -266,6 +275,68 @@ class Player(GObject.Object):
         self.emit("queue-changed")
         self.emit("track-changed")
         self.emit("state-changed")
+
+    def apply_splits(self, video_id: str, entry: dict) -> bool:
+        """The songs of a video just became known (or were edited): put them in
+        the queue in place of the whole video. If that video is playing, carry
+        on without a break - the same stream keeps playing and the current song
+        becomes whichever one is at the current spot. Returns whether anything
+        changed.
+        """
+        if not self._queue:
+            return False
+        new_queue: list[dict] = []
+        mapping: dict[int, list[int]] = {}
+        placed: dict[str, int] = {}
+        for index, item in enumerate(self._queue):
+            if item.get("id") == video_id or splits.parent_id(item) == video_id:
+                replaced = splits.rewrite([item], video_id, entry) or [item]
+                picks = []
+                for track in replaced:
+                    if track["id"] not in placed:
+                        placed[track["id"]] = len(new_queue)
+                        new_queue.append(track)
+                    picks.append(placed[track["id"]])
+                mapping[index] = picks
+            else:
+                mapping[index] = [len(new_queue)]
+                new_queue.append(item)
+        if new_queue == self._queue:
+            return False
+
+        current = self.current
+        playing_whole = current is not None and current.get("id") == video_id
+        position_ns = self.position_duration()[0] if playing_whole else 0
+        order: list[int] = []
+        used: set[int] = set()
+        cursor = -1
+        for position, old_index in enumerate(self._order):
+            picks = [j for j in mapping.get(old_index, []) if j not in used]
+            if position == self._cursor:
+                cursor = len(order)
+                if playing_whole and len(picks) > 1:
+                    at_ms = position_ns // Gst.MSECOND
+                    cursor += next((k for k, j in enumerate(picks)
+                                    if (splits.segment_of(new_queue[j]) or (0, 0, 0))[2] > at_ms),
+                                   len(picks) - 1)
+                elif not picks:
+                    cursor = max(0, len(order) - 1)
+            order.extend(picks)
+            used.update(picks)
+        if self._shuffle and 0 <= cursor < len(order):
+            upcoming = order[cursor + 1:]
+            random.shuffle(upcoming)
+            order = order[:cursor + 1] + upcoming
+        self._queue, self._order = new_queue, order
+        self._cursor = min(cursor, len(order) - 1) if order else -1
+        if playing_whole and not self._loaded:
+            # Restored or parked: the saved spot was in the whole video.
+            self._resume_ns = max(0, position_ns - self._offset_ns())
+        self.emit("queue-changed")
+        self.emit("track-changed")
+        self._save_queue()
+        self._save_position()
+        return True
 
     def jump_to(self, position: int) -> None:
         if 0 <= position < len(self._order):
@@ -302,6 +373,8 @@ class Player(GObject.Object):
     def stop(self) -> None:
         self._intended_playing = False
         self._bin.set_state(Gst.State.NULL)
+        self._pipeline_parent = None
+        self._seek_guard = None
         self.emit("state-changed")
 
     def next(self, user: bool = True) -> None:
@@ -351,27 +424,75 @@ class Player(GObject.Object):
         # ACCURATE rather than KEY_UNIT: keyframe snapping can land several
         # seconds from where the user clicked, and for audio the extra cost
         # of an exact seek is negligible.
-        self._bin.seek_simple(Gst.Format.TIME,
-                              Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE,
-                              max(0, int(nanoseconds)))
+        window = self._window(self.current)
+        target = max(0, int(nanoseconds))
+        if window:
+            target = min(window[0] + target, window[1] - Gst.SECOND // 2)
+        if self._pending_seek_ns is not None:
+            # Still prerolling: the seek waiting for it goes here instead.
+            self._pending_seek_ns = target
+            return
+        self._seek_to(target)
         self._save_position()
+
+    def _seek_to(self, target: int) -> None:
+        self._bin.seek_simple(Gst.Format.TIME,
+                              Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE, target)
+        if self._window(self.current):
+            self._seek_guard = (target, time.monotonic() + 3.0)
+
+    def _landed(self, now: int) -> bool:
+        """Whether a seek inside a video has arrived, or been given up on.
+
+        Until the stream lands, position queries can still answer with where
+        it was - which, seeking back across a song boundary, looks exactly
+        like the song having ended.
+        """
+        if self._seek_guard is None:
+            return True
+        target, deadline = self._seek_guard
+        if abs(now - target) < 1500 * Gst.MSECOND or time.monotonic() > deadline:
+            self._seek_guard = None
+            return True
+        return False
 
     def seek_fraction(self, fraction: float) -> None:
         _, duration = self.position_duration()
         if duration > 0:
             self.seek(int(duration * max(0.0, min(1.0, fraction))))
 
+    @staticmethod
+    def _window(track: dict | None) -> tuple[int, int] | None:
+        """(start, end) in nanoseconds of a song inside a video, else None."""
+        seg = splits.segment_of(track)
+        return (seg[1] * Gst.MSECOND, seg[2] * Gst.MSECOND) if seg else None
+
+    def _offset_ns(self, track: dict | None = None) -> int:
+        window = self._window(track if track is not None else self.current)
+        return window[0] if window else 0
+
     def position_duration(self) -> tuple[int, int]:
+        """Position and length of the current track. For a song inside a
+        video both count from the song's own start, never the video's."""
+        track = self.current
+        window = self._window(track)
         if not self._loaded:
-            track = self.current
             length = int(track.get("duration") or 0) * Gst.SECOND if track else 0
             return self._resume_ns, length
+        offset = window[0] if window else 0
         if self._pending_seek_ns is not None:
+            if window:
+                return max(0, self._pending_seek_ns - offset), window[1] - window[0]
             ok_dur, duration = self._bin.query_duration(Gst.Format.TIME)
             return self._pending_seek_ns, (duration if ok_dur else 0)
         ok_pos, position = self._bin.query_position(Gst.Format.TIME)
+        position = position if ok_pos else 0
+        if window:
+            if not ok_pos or not self._landed(position):
+                position = self._seek_guard[0] if self._seek_guard else offset
+            return max(0, min(position - offset, window[1] - window[0])), window[1] - window[0]
         ok_dur, duration = self._bin.query_duration(Gst.Format.TIME)
-        return (position if ok_pos else 0), (duration if ok_dur else 0)
+        return position, (duration if ok_dur else 0)
 
     # ---------------------------------------------------------------- internals
 
@@ -398,6 +519,8 @@ class Player(GObject.Object):
             self._heard_ms = 0
             self._song_radio = None
             self._song_radio_asked = None
+        if self._switch_in_stream(track):
+            return
         self._last_position_ns = self._resume_ns
         self._loaded = False
         self._pending_seek_ns = None
@@ -409,11 +532,11 @@ class Player(GObject.Object):
         self._resolve_token += 1
         token = self._resolve_token
         self._bin.set_state(Gst.State.NULL)
+        self._pipeline_parent = None
+        self._seek_guard = None
         self.emit("track-changed")
         self.emit("state-changed")
         self._save_position()
-
-        video_id = track["id"]
 
         def resolve():
             # The whole track goes through: non-YouTube sources carry the page
@@ -432,11 +555,14 @@ class Player(GObject.Object):
                 return
             self._loaded = True
             self._bin.set_property("uri", url)
-            if self._resume_ns > 0:
+            self._pipeline_parent = splits.parent_id(track)
+            offset = self._offset_ns(track)
+            if self._resume_ns > 0 or offset > 0:
                 # A pipeline cannot seek before it has prerolled: pause it,
                 # seek once it is ready, and only then let it play - so the
-                # start of the song is never heard on the way.
-                self._pending_seek_ns = self._resume_ns
+                # start of the song is never heard on the way. A song inside a
+                # video starts by seeking to its place in the video.
+                self._pending_seek_ns = offset + self._resume_ns
                 self._bin.set_state(Gst.State.PAUSED)
             else:
                 self._bin.set_state(Gst.State.PLAYING)
@@ -460,6 +586,63 @@ class Player(GObject.Object):
             GLib.timeout_add_seconds(1, self._skip_after_failure)
 
         tasks.run_async(resolve, done, failed)
+
+    def _switch_in_stream(self, track: dict) -> bool:
+        """Move to a song of the video already in the pipeline, without a new
+        fetch: nothing at all when it follows on from where playback is, a seek
+        when it does not (shuffle, skipping). Returns False when a normal load
+        is needed."""
+        parent = splits.parent_id(track)
+        if (not self._loaded or self._loading
+                or parent is None or parent != self._pipeline_parent):
+            return False
+        target = self._offset_ns(track) + self._resume_ns
+        self._resume_ns = 0
+        self._last_position_ns = max(0, target - self._offset_ns(track))
+        self._intended_playing = True
+        self._skip_pending = False
+        if self._end_timer:
+            GLib.source_remove(self._end_timer)
+            self._end_timer = 0
+        if self._pending_seek_ns is not None:
+            # Still prerolling for an earlier song of this video: aim the
+            # waiting seek here instead. ASYNC_DONE starts playback.
+            self._pending_seek_ns = target
+        else:
+            ok, now = self._bin.query_position(Gst.Format.TIME)
+            if self._seek_guard is not None or not ok or abs(now - target) > 1500 * Gst.MSECOND:
+                self._seek_to(target)
+            self._bin.set_state(Gst.State.PLAYING)
+        self.emit("track-changed")
+        self.emit("state-changed")
+        self._save_position()
+        tasks.run_async(lambda: self._store.record_play(track))
+        self._prefetch_next()
+        return True
+
+    def _check_song_end(self) -> None:
+        """A song inside a video ends where the next one starts, which the
+        stream itself never signals: watch for it."""
+        window = self._window(self.current)
+        if (window is None or not self.playing or not self._loaded
+                or self._pending_seek_ns is not None):
+            return
+        ok, now = self._bin.query_position(Gst.Format.TIME)
+        if not ok or not self._landed(now):
+            return
+        if now < window[0] - 1500 * Gst.MSECOND:
+            return                      # not inside this song at all
+        remaining = window[1] - now
+        if remaining <= 20 * Gst.MSECOND:
+            self.next(user=False)
+        elif remaining < 700 * Gst.MSECOND and not self._end_timer:
+            self._end_timer = GLib.timeout_add(max(1, remaining // Gst.MSECOND),
+                                               self._on_end_timer)
+
+    def _on_end_timer(self) -> bool:
+        self._end_timer = 0
+        self._check_song_end()
+        return False
 
     # ------------------------------------------------------------- song radio
 
@@ -549,6 +732,13 @@ class Player(GObject.Object):
     def _skip_after_failure(self) -> bool:
         if self._skip_pending:
             self._skip_pending = False
+            # The songs of one video share its stream: if it cannot be had,
+            # none of them can. Skip past all of them at once, rather than
+            # failing through a 26-song mix one song at a time.
+            parent = splits.parent_id(self.current) if splits.segment_of(self.current) else None
+            while (parent and self._cursor + 1 < len(self._order)
+                   and splits.parent_id(self._queue[self._order[self._cursor + 1]]) == parent):
+                self._cursor += 1
             self.next(user=False)
         return False
 
@@ -558,6 +748,8 @@ class Player(GObject.Object):
         resolves a fresh URL and carries on from exactly here."""
         self._resolve_token += 1        # a resolve in flight would start playback
         self._bin.set_state(Gst.State.NULL)
+        self._pipeline_parent = None
+        self._seek_guard = None
         self._intended_playing = False
         self._loading = False
         self._loaded = False
@@ -574,9 +766,12 @@ class Player(GObject.Object):
         log.warning("gstreamer error: %s (%s)", error.message, debug)
         if self._loaded and self._pending_seek_ns is None:
             ok, position = self._bin.query_position(Gst.Format.TIME)
+            position -= self._offset_ns()
             if ok and position > 0:
                 self._last_position_ns = position
         self._bin.set_state(Gst.State.NULL)
+        self._pipeline_parent = None
+        self._seek_guard = None
 
         # Paused, a stream can still fail in the background - YouTube answers
         # 403 once a URL goes stale. Every recovery below ends in playback, so
@@ -598,7 +793,7 @@ class Player(GObject.Object):
         if stale and track is not None and self._retried_track != track.get("id"):
             self._retried_track = track.get("id")
             log.info("stream was rejected; re-resolving %s", track.get("title", ""))
-            self._api.forget_stream(track.get("id"))
+            self._api.forget_stream(splits.parent_id(track))
             self._api.clear_stream_cache()
             # From where it died, not from the top.
             self._load_current(start_ns=self._last_position_ns)
@@ -642,6 +837,7 @@ class Player(GObject.Object):
             if self.playing and self._loaded and self._pending_seek_ns is None:
                 self._heard_ms += 500
                 self._prepare_song_radio(duration)
+                self._check_song_end()
             # Every ten seconds while playing, so a crash resumes close to
             # where it was. Local only: other devices work the position out
             # from when the track started.
@@ -665,6 +861,8 @@ class Player(GObject.Object):
         """Take on a saved session, paused, with nothing loaded until play."""
         self._resolve_token += 1        # a resolve in flight belongs to the old queue
         self._bin.set_state(Gst.State.NULL)
+        self._pipeline_parent = None
+        self._seek_guard = None
         self._intended_playing = False
         self._loading = False
         self._loaded = False

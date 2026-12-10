@@ -33,9 +33,11 @@ fun HomeScreen(version: Int, nav: Nav) {
     var syncing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    LaunchedEffect(version) {
+    LaunchedEffect(version, lt.a777.muzika.data.SplitStore.version) {
         withContext(Dispatchers.IO) {
-            val p = Store.playlists(); val r = Store.history(20); val f = Store.favourites()
+            // A long video heard lately shows as its songs once they are known.
+            val p = Store.playlists(); val f = Store.favourites()
+            val r = lt.a777.muzika.data.SplitStore.expand(Store.history(20)).distinctBy { it.id }
             withContext(Dispatchers.Main) { playlists = p; recent = r; favourites = f }
         }
     }

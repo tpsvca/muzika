@@ -51,6 +51,15 @@ run_step "Creating the virtualenv at $venv…" \
 run_step "Installing Muzika and its Python dependencies…" \
     "$venv/bin/pip" install --upgrade "$here"
 
+# Optional: names the songs found inside a long mix that has no chapters,
+# tracklist or album. Muzika works without it ("Part 1", "Part 2"...), so a
+# failure here is reported and passed over, never fatal.
+echo "Installing song recognition (optional)…"
+if ! "$venv/bin/pip" install --upgrade "$here[songs]" >/dev/null 2>&1; then
+    echo "  Song recognition could not be installed; songs in mixes without"
+    echo "  chapters will be called Part 1, Part 2… Everything else works."
+fi
+
 mkdir -p "$bindir"
 ln -sf "$venv/bin/muzika" "$bindir/muzika"
 

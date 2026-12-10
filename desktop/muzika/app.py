@@ -62,6 +62,8 @@ class MuzikaApp(Adw.Application):
     def do_shutdown(self) -> None:
         # Before stopping: stopped, the pipeline no longer knows the position.
         self.player.save_now()
+        if self._window is not None:
+            self._window.splits.flush()
         self.player.stop()
         if self._mpris is not None:
             self._mpris.shutdown()

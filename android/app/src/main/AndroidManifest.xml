@@ -46,6 +46,21 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- Spotify's Share sheet: a playlist or album link shared to Muzika
+             opens the import (MainActivity.handleShare). An alias, so the
+             launcher entry and its shortcuts stay exactly as they were. -->
+        <activity-alias
+            android:name=".ui.ShareToMuzika"
+            android:exported="true"
+            android:label="Muzika"
+            android:targetActivity=".ui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity-alias>
+
         <receiver
             android:name=".widget.NowPlayingWidget"
             android:exported="false">

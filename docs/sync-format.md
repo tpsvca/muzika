@@ -200,3 +200,110 @@ playing never takes anything over; its own session is the newer one.
 - **No remote control.** One device cannot pause another: starting on the
   phone leaves the desktop playing until you pause it.
 - **Folder backend only.** The Dropbox backend has no shared folder for this file.
+
+## Songs inside long videos: `muzika-splits.json`
+
+A one-hour "full album" or mix on YouTube holds many songs. Both players show
+and play them one by one, streaming the original video - nothing is downloaded
+or cut. A third file in the same folder carries **which songs are inside which
+video**, so the phone never re-does what the desktop worked out, and a
+correction made on one device shows on the other.
+
+### A song is an ordinary track
+
+A song inside a video is a track like any other, in playlists, favourites,
+history, the queue and the handoff file. Its id is the video id, `#t=`, and the
+whole second it starts at; its `duration` gives the end:
+
+```json
+{"id": "H05hKwh7sfY#t=177", "title": "Backseat Loaded", "artist": "DV8",
+ "duration": 180, "thumb": "https://…"}
+```
+
+`H05hKwh7sfY#t=177` with `duration` 180 is 177 s to 357 s of video
+`H05hKwh7sfY`. No other field is needed anywhere. A position in the handoff
+file (`position_ms`) counts from the song's own start, never the video's.
+
+A player that predates this feature cannot play such an id, which is why both
+apps ship it in the same release (1.16.0).
+
+### The file
+
+```json
+{
+  "format": "muzika-splits",
+  "version": 1,
+  "updated_at": 1796900000.0,
+  "device": "fedora",
+  "videos": {
+    "H05hKwh7sfY": {
+      "status": "done",
+      "method": "chapters",
+      "title": "Outlaw Country Southern Rock … Full Album",
+      "artist": "DV8",
+      "duration": 4859,
+      "thumb": "https://…",
+      "updated_at": 1796900000.0,
+      "gen": 0,
+      "edited": false,
+      "device": "fedora",
+      "songs": [
+        {"start": 0, "end": 177000, "title": "Felonies and Melodies",
+         "artist": "DV8", "named_by": "chapter"},
+        {"start": 177000, "end": 357000, "title": "Backseat Loaded",
+         "artist": "DV8", "named_by": "chapter"}
+      ]
+    }
+  }
+}
+```
+
+- `start` and `end` are milliseconds into the video. Songs are in order and
+  touch: each `end` is the next `start`. A song's track id uses
+  `start // 1000`.
+- `status`: `done` (songs found), `none` (looked at; it is one song - play it
+  whole), `wanted` (a request: the phone asks the desktop to look at it),
+  `failed` (retried after a day).
+- `method`: `chapters`, `description`, `album`, `silence` or `edited`.
+- `named_by` per song: `chapter`, `album`, `shazam`, `user`, or null (an
+  unnamed "Part 3"). `repeat_of`, when present, is the index of an earlier
+  song that is the same audio. `thumb` per song is optional (an album cover).
+- `edited` is true once the user corrected the songs (rename, join with next,
+  split here). Detection never overwrites an edited entry.
+- `gen` is bumped by "Find the songs again", which throws corrections away.
+
+Only videos of **10 minutes or more** are looked at (a song that long that gets
+cut by mistake is put back together with "Join with next").
+
+### Merge rules
+
+Per video, the entry that ranks higher wins, comparing in order:
+
+1. `gen`, higher first ("start over" beats everything before it);
+2. level: edited (3) > `done`/`none` (2) > `failed` (1) > `wanted` (0);
+3. `updated_at`, newer first.
+
+So a request never replaces a result, a result never replaces a correction,
+and the newer of two results wins. Entries whose key is not an 11-character
+video id are ignored.
+
+### Who does what
+
+- **Desktop**: chapters (yt-dlp also reads description tracklists), then
+  description timestamps, then an album's track lengths (an album linked in
+  the description - Deezer, Apple Music, Spotify - or an album by the uploader
+  whose length fits, from Deezer or MusicBrainz), then silence detection on
+  the downloaded low-bitrate audio, a repeat check, and Shazam for parts still
+  unnamed (two samples of a part must agree).
+- **Android**: chapters from NewPipeExtractor's stream segments and the
+  description's timestamps. For anything else it writes a `wanted` entry and
+  the desktop answers it.
+
+### Saved lists follow the songs
+
+When a video's songs become known or change, every playlist and the
+favourites are brought in line: the whole video becomes all of its songs where
+it stood; a single saved song keeps its place and takes the current name (if a
+join removed its id, it becomes the song now playing at its start); once a
+video turns out to be one song, its songs become the whole video again. The
+rule is `splits.rewrite()` on the desktop and `Splits.rewrite()` on Android.

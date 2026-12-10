@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 
 import weakref
@@ -12,6 +13,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 from . import api as api_mod
 from . import sources as source_mod
 from . import session as session_mod
+from . import splits as splits_mod
 from . import sync as sync_mod
 from . import syncthing
 from . import tasks
@@ -19,6 +21,7 @@ from .library import LibraryPage
 from .pages import DetailPage, ExplorePage, HomePage, MoodPage, SearchPage
 from .player_ui import NowPlayingPage, PlayerBar
 from .playlists import LocalPlaylistPage, ask_for_name, choose_playlist
+from .split_service import SplitService
 from .widgets import SongRow, Thumb, escape
 
 DESTINATIONS = [
@@ -45,6 +48,13 @@ class MuzikaWindow(Adw.ApplicationWindow):
         self._handoff_monitor = None
         self._handoff_source = 0
         self._own_write_at = 0.0
+        # Songs inside long videos: found in the background, kept in step with
+        # the other devices through muzika-splits.json.
+        self.splits = SplitService()
+        self.splits.connect("changed", lambda _s, vid: self._on_splits_changed(vid))
+        self.splits.connect("working", lambda _s, vid: self._on_splits_working(vid))
+        self._split_refresh_source = 0
+        self._rewrite_lock = threading.Lock()
 
         self.set_title("Muzika")
         self.set_default_size(1120, 760)
@@ -88,10 +98,16 @@ class MuzikaWindow(Adw.ApplicationWindow):
         self.player.connect("queue-changed", lambda *_: self.refresh_sidebar())
         self._add_breakpoints()
         self._install_shortcuts()
+        # A Spotify link dropped anywhere on the window opens the import.
+        drop = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.COPY)
+        drop.connect("drop", self._on_text_dropped)
+        self.add_controller(drop)
         self.refresh_sidebar()
         if sync_mod.sync_folder() is not None:
             GLib.idle_add(lambda: (self.sync_library(quiet=True), False)[1])
         self.watch_sync_file()
+        self.splits.scan(self.store)
+        GLib.timeout_add_seconds(3, self._apply_all_splits)
         # Warm the SoundCloud client id so the first search does not pay for it.
         tasks.run_async(source_mod.warm_up, None, lambda _exc: None)
         self._repair_artwork()
@@ -377,7 +393,8 @@ class MuzikaWindow(Adw.ApplicationWindow):
         self._nav.pop()
 
     def add_to_playlist(self, tracks: list[dict]) -> None:
-        playable = [t for t in tracks if t.get("id")]
+        # A long video is saved as its songs, once they are known.
+        playable = [t for t in self.splits.expand(tracks)[0] if t.get("id")]
         if not playable:
             self.toast("Nothing here can be saved.")
             return
@@ -403,7 +420,16 @@ class MuzikaWindow(Adw.ApplicationWindow):
 
     def play_tracks(self, tracks: list[dict], start: int | None = None,
                     shuffle: bool | None = None, source: str | None = None) -> None:
-        playable = [t for t in tracks if t.get("id")]
+        if start is not None and 0 <= start < len(tracks):
+            picked = tracks[start]
+            if splits_mod.is_long(picked) and splits_mod.needs_detection(
+                    self.splits.entry(picked["id"])):
+                self.toast(f"Finding the songs in “{picked.get('title', '')}”…")
+        tracks, start = self.splits.expand(tracks, start)
+        kept = [(n, t) for n, t in enumerate(tracks) if t.get("id")]
+        playable = [t for _, t in kept]
+        if start is not None:
+            start = next((k for k, (n, _) in enumerate(kept) if n >= start), None)
         if not playable:
             self.toast("Nothing here can be played.")
             return
@@ -412,7 +438,7 @@ class MuzikaWindow(Adw.ApplicationWindow):
             self.toast(f"Shuffling {len(playable)} songs")
 
     def enqueue(self, tracks: list[dict]) -> None:
-        playable = [t for t in tracks if t.get("id")]
+        playable = [t for t in self.splits.expand(tracks)[0] if t.get("id")]
         if not playable:
             return
         self.player.append(playable)
@@ -474,6 +500,7 @@ class MuzikaWindow(Adw.ApplicationWindow):
         the phone appears here a second later, instead of waiting for the next
         launch.
         """
+        self.splits.watch()
         if getattr(self, "_sync_monitor", None) is not None:
             self._sync_monitor.cancel()
             self._sync_monitor = None
@@ -533,6 +560,7 @@ class MuzikaWindow(Adw.ApplicationWindow):
             if not refresh:
                 return
             self.refresh_library(export=False)
+            self._rewrite_saved()
             if announce:
                 self.toast("Library updated from another device")
 
@@ -605,6 +633,11 @@ class MuzikaWindow(Adw.ApplicationWindow):
               lambda: self.add_to_playlist([track]))
         entry("Start radio", "media-playlist-shuffle-symbolic", lambda: self._start_radio(track))
         entry("Copy link", "edit-copy-symbolic", lambda: self._copy_link(track))
+        parent = splits_mod.parent_id(track)
+        entry_ = self.splits.entry(parent) if parent else None
+        if splits_mod.segment_of(track) or (entry_ and entry_.get("status") == splits_mod.NONE):
+            entry("Edit songs…", "document-edit-symbolic",
+                  lambda: self.edit_songs(parent, track))
 
         popover.set_child(box)
         popover.connect("closed", lambda p: p.unparent())
@@ -619,13 +652,114 @@ class MuzikaWindow(Adw.ApplicationWindow):
                 return
             self.play_tracks(tracks, 0, shuffle=False)
 
-        tasks.run_async(lambda: self.api.radio(video_id=track["id"]), done,
+        tasks.run_async(lambda: self.api.radio_for(track), done,
                         lambda exc: self.toast(f"Radio failed: {exc}"))
 
     def _copy_link(self, track: dict) -> None:
         clipboard = Gdk.Display.get_default().get_clipboard()
         clipboard.set(api_mod.watch_url(track))
         self.toast("Link copied")
+
+    # -------------------------------------------------- songs inside videos
+
+    def _on_splits_working(self, video_id: str) -> None:
+        current = self.player.current
+        if video_id and current and splits_mod.parent_id(current) == video_id:
+            self.toast(f"Finding the songs in “{current.get('title', '')}”…")
+
+    def _on_splits_changed(self, video_id: str) -> None:
+        entry = self.splits.entry(video_id)
+        if entry is None:
+            return
+        if self.player.apply_splits(video_id, entry):
+            current = self.player.current
+            if current and splits_mod.parent_id(current) == video_id:
+                count = len(entry.get("songs") or [])
+                # Announced once, when found - not again after every edit.
+                if count > 1 and not entry.get("edited"):
+                    self.toast(f"{count} songs in “{entry.get('title', '')}”")
+        self._rewrite_saved([video_id])
+
+    def _rewrite_saved(self, video_ids: list[str] | None = None) -> None:
+        """Bring playlists and favourites in line with videos' songs.
+
+        All videos (``None``) after a start or a library import - another
+        device may have put a whole video back - or the ones that just
+        changed. One worker does them in turn: two rewriting the same
+        playlist at once would each undo the other.
+        """
+        store = self.store
+        entries = {vid: dict(e) for vid, e in self.splits.entries.items()
+                   if (video_ids is None or vid in video_ids)
+                   and e.get("status") in (splits_mod.DONE, splits_mod.NONE)}
+        if not entries:
+            return
+
+        def work() -> bool:
+            changed = False
+            with self._rewrite_lock, store.bulk():
+                for video_id, entry in entries.items():
+                    for playlist_id in store.playlists_with_video(video_id):
+                        new = splits_mod.rewrite(store.playlist_tracks(playlist_id), video_id, entry)
+                        if new is not None:
+                            store.replace_playlist_tracks(playlist_id, new)
+                            changed = True
+                    favourites = store.favourites_with_video(video_id)
+                    if favourites:
+                        new = splits_mod.rewrite(favourites, video_id, entry)
+                        if new is not None:
+                            store.replace_favourites([f["id"] for f in favourites], new,
+                                                     max(f["added_at"] for f in favourites))
+                            changed = True
+            return changed
+
+        def done(changed: bool) -> None:
+            if changed:
+                self.refresh_library()
+            self._schedule_split_refresh()
+
+        tasks.run_async(work, done, lambda exc: log.warning("could not update lists: %s", exc))
+
+    def _apply_all_splits(self) -> bool:
+        """At start: every video already split, applied to the queue and lists."""
+        for video_id, entry in list(self.splits.entries.items()):
+            if entry.get("status") in (splits_mod.DONE, splits_mod.NONE):
+                self.player.apply_splits(video_id, entry)
+        self._rewrite_saved()
+        return False
+
+    def _schedule_split_refresh(self) -> None:
+        """Pages showing long videos re-draw once the songs settle."""
+        if self._split_refresh_source:
+            GLib.source_remove(self._split_refresh_source)
+        self._split_refresh_source = GLib.timeout_add(800, self._refresh_split_pages)
+
+    def _refresh_split_pages(self) -> bool:
+        self._split_refresh_source = 0
+        page = self._nav.get_visible_page()
+        refresh = getattr(page, "refresh_songs", None)
+        if callable(refresh):
+            refresh()
+        return False
+
+    def import_spotify(self, text: str = "") -> None:
+        from .import_ui import ImportDialog
+        ImportDialog(self, text).present(self)
+
+    def _on_text_dropped(self, _target, value, _x, _y) -> bool:
+        from . import importer
+        if isinstance(value, str) and importer.parse_link(value):
+            self.import_spotify(value.strip())
+            return True
+        return False
+
+    def edit_songs(self, video_id: str, track: dict | None = None) -> None:
+        from .split_edit import SplitEditor
+        entry = self.splits.entry(video_id)
+        if entry is None:
+            self.toast("Muzika has not looked at this video yet.")
+            return
+        SplitEditor(self, video_id, entry).present(self)
 
     # --------------------------------------------------------------- shortcuts
 
@@ -752,6 +886,7 @@ class MuzikaWindow(Adw.ApplicationWindow):
 
         def done(result):
             self.refresh_library()
+            self._rewrite_saved()
             if quiet:
                 return
             if not result.get("ok"):

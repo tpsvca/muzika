@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import lt.a777.muzika.data.SplitStore
 import lt.a777.muzika.data.Store
 import lt.a777.muzika.data.Sync
 import lt.a777.muzika.data.Track
@@ -55,6 +56,8 @@ fun TrackListScreen(
      */
     onShuffleAll: (suspend () -> List<Track>)? = null,
 ) {
+    // A long video shows as its songs once they are known (decision D2).
+    val tracks = rememberSongs(tracks)
     val playingHere = MuzikaPlayer.source == sourceId
     var picker by remember { mutableStateOf(false) }
     var saved by remember(saveTarget?.id) { mutableStateOf(false) }
@@ -255,7 +258,10 @@ fun PlaylistScreen(playlist: Store.Playlist, version: Int, nav: Nav) {
             tracks = withContext(Dispatchers.IO) { Store.playlistTracks(playlist.id) }
         }
     }
-    LaunchedEffect(playlist.id, version) { reload() }
+    // The songs inside a long video rewrite the saved list itself (see
+    // SplitStore.rewriteSaved), so a change there is a reason to read it again.
+    LaunchedEffect(playlist.id, version, SplitStore.version) { reload() }
+    LaunchedEffect(tracks) { SplitStore.look(tracks) }
 
     Column(Modifier.fillMaxSize()) {
         DetailBar(name, nav) {

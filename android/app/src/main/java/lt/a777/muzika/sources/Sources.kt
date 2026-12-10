@@ -10,6 +10,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.stream.Description
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 
@@ -175,28 +176,71 @@ object Sources {
 
     // ------------------------------------------------------------- resolving
 
-    /** Page URL for a track, rebuilding YouTube's from the id when needed. */
-    private fun pageUrl(track: Track): String =
-        track.url ?: "https://www.youtube.com/watch?v=${track.id}"
+    /**
+     * Page URL for a track, rebuilding YouTube's from the id when needed. A
+     * song inside a long video streams from its video, whatever it carries.
+     */
+    private fun pageUrl(track: Track): String {
+        Splits.segmentOf(track)?.let { return "https://www.youtube.com/watch?v=${it.videoId}" }
+        return track.url ?: "https://www.youtube.com/watch?v=${track.id}"
+    }
+
+    /**
+     * What the stream cache is keyed by. Every song inside a video plays from
+     * the video's own stream, so 26 songs cost one extraction, not 26.
+     */
+    private fun cacheKey(track: Track): String = Splits.parentId(track)
 
     /**
      * Highest-bitrate audio stream URL. NewPipeExtractor handles YouTube and
      * SoundCloud; Bandcamp pages carry their stream URL in the page JSON.
      */
     fun resolve(track: Track): String? {
-        cached(track.id)?.let { return it }
+        cached(cacheKey(track))?.let { return it }
         val url = extract(track) ?: return null
-        streamCache[track.id] = Cached(url, expiryOf(url))
+        streamCache[cacheKey(track)] = Cached(url, expiryOf(url))
         return url
     }
 
     /** A stream we already hold, or null - never goes to the network. */
-    fun cachedUrl(track: Track): String? = cached(track.id)
+    fun cachedUrl(track: Track): String? = cached(cacheKey(track))
 
     /** Resolve ahead of time, so the next track starts without a wait. */
     fun prefetch(track: Track) {
-        if (cached(track.id) != null) return
+        if (cached(cacheKey(track)) != null) return
         runCatching { resolve(track) }
+    }
+
+    /**
+     * Read a YouTube video's page for the songs inside it: chapters, the
+     * description, its length. The same fetch yields the stream, so that is
+     * kept too - a long video worth looking inside is usually about to play.
+     * Null when the page could not be read (offline, removed); the caller
+     * then simply tries again another time.
+     */
+    fun inspect(videoId: String): Splits.Facts? = try {
+        val info = StreamInfo.getInfo("https://www.youtube.com/watch?v=$videoId")
+        info.audioStreams.maxByOrNull { it.averageBitrate }?.content?.let { url ->
+            streamCache[videoId] = Cached(url, expiryOf(url))
+        }
+        factsOf(info)
+    } catch (e: Exception) {
+        Log.w(TAG, "could not read $videoId: ${e.message}")
+        null
+    }
+
+    private fun factsOf(info: StreamInfo): Splits.Facts {
+        val description = info.description?.let { d ->
+            if (d.type == Description.HTML) Splits.htmlToText(d.content.orEmpty()) else d.content.orEmpty()
+        }.orEmpty()
+        return Splits.Facts(
+            title = info.name.orEmpty(),
+            uploader = info.uploaderName.orEmpty(),
+            durationS = info.duration,
+            thumb = info.thumbnails.lastOrNull()?.url,
+            chapters = info.streamSegments.orEmpty().map { it.startTimeSeconds to it.title.orEmpty() },
+            description = description,
+        )
     }
 
     private fun extract(track: Track): String? = try {
@@ -205,7 +249,13 @@ object Sources {
             lt.a777.muzika.data.LocalMusic.absolute(track)?.let { "file://${it.absolutePath}" }
         } else if (track.source == BANDCAMP) resolveBandcamp(pageUrl(track))
         else {
+            Log.d(TAG, "extracting ${pageUrl(track)}")
             val info = StreamInfo.getInfo(pageUrl(track))
+            // The page is already here: a long video is looked inside for
+            // free instead of with a second fetch later.
+            if (track.source == YOUTUBE && info.duration >= Splits.LONG_S) {
+                runCatching { lt.a777.muzika.data.SplitStore.offer(Splits.parentId(track), factsOf(info)) }
+            }
             info.audioStreams.maxByOrNull { it.averageBitrate }?.content
         }
     } catch (e: Exception) {

@@ -245,6 +245,10 @@ fun MuzikaRoot() {
             onDismiss = { menuTrack = null; menuRemoveFrom = null }, toast = ::toast,
             onChanged = { libraryVersion++ })
     }
+
+    // Over everything, bottom bar included, like a dialog: a lookup of 100
+    // songs should not be lost to a stray tap on a tab.
+    if (SpotifyImporter.visible) SpotifyImportScreen(nav)
 }
 
 /**

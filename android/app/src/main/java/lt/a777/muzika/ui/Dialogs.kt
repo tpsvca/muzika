@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import lt.a777.muzika.data.SplitStore
 import lt.a777.muzika.data.Store
 import lt.a777.muzika.data.Sync
 import lt.a777.muzika.data.Track
@@ -56,6 +57,7 @@ fun TrackMenu(
     removeFrom: PlaylistContext? = null,
 ) {
     var choosingPlaylist by remember { mutableStateOf(false) }
+    var editingSongs by remember { mutableStateOf(false) }
     var favourite by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
@@ -70,6 +72,11 @@ fun TrackMenu(
             toast = toast,
             onChanged = onChanged,
         )
+        return
+    }
+    if (editingSongs) {
+        SplitEditSheet(lt.a777.muzika.sources.Splits.parentId(track),
+            onDismiss = { editingSongs = false; onDismiss() }, toast = toast)
         return
     }
 
@@ -112,11 +119,22 @@ fun TrackMenu(
                         val state = withContext(Dispatchers.IO) {
                             Store.toggleFavourite(track).also { Sync.push() }
                         }
+                        // A long video with known songs is kept as those songs.
+                        if (state) SplitStore.followSaved(track)
                         toast(if (state) "Added to favourites" else "Removed from favourites")
                         onChanged(); onDismiss()
                     }
                 }
             )
+            // A song inside a long video: its name and where it starts and
+            // ends can be corrected, and travel to the desktop.
+            if (canEditSongs(track)) {
+                ListItem(
+                    headlineContent = { Text("Edit songs\u2026") },
+                    leadingContent = { Icon(Icons.Filled.Edit, null) },
+                    modifier = Modifier.clickable { editingSongs = true }
+                )
+            }
             // Only for your own playlists, and only when looking at the track
             // inside one. Taking a song out used to mean finding the Reorder
             // mode first, which is not where anyone looks to delete something.
@@ -162,10 +180,12 @@ fun PlaylistPicker(
 
     fun addTo(id: Long, name: String) {
         scope.launch {
+            // A long video is saved as its songs, once they are known.
+            val saving = SplitStore.expand(tracks)
             val added = withContext(Dispatchers.IO) {
-                Store.addManyToPlaylist(id, tracks).also { Sync.push() }
+                Store.addManyToPlaylist(id, saving).also { Sync.push() }
             }
-            val skipped = tracks.size - added
+            val skipped = saving.size - added
             toast(
                 when {
                     added == 0 -> "Already in “$name”"

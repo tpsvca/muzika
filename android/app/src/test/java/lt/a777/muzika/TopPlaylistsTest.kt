@@ -46,6 +46,9 @@ class TopPlaylistsTest {
         val older = Store.createPlaylist("Older")
         val newer = Store.createPlaylist("Newer")
         Store.addToPlaylist(older, track(1))
+        // Timestamps are milliseconds: without a pause both edits can land in
+        // the same one and the order becomes a coin toss.
+        Thread.sleep(5)
         Store.addToPlaylist(newer, track(2))
 
         val names = Store.topPlaylists(4).map { it.name }
