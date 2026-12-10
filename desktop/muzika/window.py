@@ -405,13 +405,50 @@ class MuzikaWindow(Adw.ApplicationWindow):
     def go_back(self) -> None:
         self._nav.pop()
 
-    def add_to_playlist(self, tracks: list[dict]) -> None:
+    def add_to_playlist(self, tracks: list[dict], suggested_name: str = "",
+                        heading: str = "Add to Playlist") -> None:
         # A long video is saved as its songs, once they are known.
         playable = [t for t in self.splits.expand(tracks)[0] if t.get("id")]
         if not playable:
             self.toast("Nothing here can be saved.")
             return
-        choose_playlist(self, playable, self)
+        choose_playlist(self, playable, self, suggested_name, heading)
+
+    def merge_items(self, items: list[dict]) -> None:
+        """Merge playlists or albums found in search into one of your own."""
+        from . import merge as merge_mod
+        names = [i.get("title") or "" for i in items]
+        self.toast(f"Gathering the songs of {len(items)} lists…")
+
+        def fetch(item):
+            if item.get("kind") == api_mod.ALBUM:
+                return self.api.album(item["id"]).get("tracks") or []
+            # All of it: a merge that quietly stops at 200 songs loses songs.
+            return self.api.playlist(item["id"], limit=None).get("tracks") or []
+
+        def work():
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results = list(pool.map(lambda i: _safe(fetch, i), items))
+            failed = [names[n] for n, r in enumerate(results) if r is None]
+            # Long videos as their songs first: a song inside a mix and the
+            # same song in another list are then kept once, and the count
+            # shown is the count saved (as on Android).
+            tracks, dropped = merge_mod.combine([self.splits.expand(r or [])[0] for r in results])
+            return tracks, dropped, failed
+
+        def done(result):
+            tracks, dropped, failed = result
+            if failed:
+                self.toast(f"Could not read: {', '.join(failed)}")
+            if not tracks:
+                return
+            if dropped:
+                self.toast(f"{len(tracks)} songs · {dropped} in more than one list, kept once")
+            self.add_to_playlist(tracks, merge_mod.suggested_name(names),
+                                 heading=f"Save {len(tracks)} merged songs")
+
+        tasks.run_async(work, done, lambda exc: self.toast(f"Could not merge: {exc}"))
 
     def new_playlist(self) -> None:
         def create(name):
@@ -952,3 +989,11 @@ class MuzikaWindow(Adw.ApplicationWindow):
         dialog.set_title("Keyboard Shortcuts")
         dialog.add(page)
         dialog.present(self)
+
+
+def _safe(fetch, item):
+    try:
+        return fetch(item)
+    except Exception as exc:  # noqa: BLE001 - one unreadable list must not sink the rest
+        log.warning("could not read %s: %s", item.get("id"), exc)
+        return None

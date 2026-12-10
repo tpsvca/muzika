@@ -1,7 +1,11 @@
 package lt.a777.muzika.ui
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -51,7 +55,15 @@ fun Cover(
     }
 }
 
-/** A tile in a carousel or a grid: big artwork, two lines under it. */
+/**
+ * A tile in a carousel or a grid: big artwork, two lines under it.
+ *
+ * [picking] turns it into something to choose (merging search results): an
+ * empty ring says "tap to pick", and once picked, [pickedAt] - its place in
+ * the order picked, from 1 - is shown on a filled badge over a tinted, framed
+ * tile, so what goes first is never a guess.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MediaCard(
     title: String,
@@ -60,16 +72,43 @@ fun MediaCard(
     circle: Boolean = false,
     size: Dp = 156.dp,
     badge: ImageVector? = null,
+    picking: Boolean = false,
+    pickedAt: Int? = null,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
+    val shape = RoundedCornerShape(16.dp)
+    val picked = pickedAt != null
     Column(
-        Modifier.width(size).clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)
+        Modifier.width(size).clip(shape)
+            .then(if (picked) Modifier
+                .background(MaterialTheme.colorScheme.primaryContainer)
+                .border(2.dp, MaterialTheme.colorScheme.primary, shape)
+                else Modifier)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(6.dp),
         horizontalAlignment = if (circle) Alignment.CenterHorizontally else Alignment.Start
     ) {
         Box {
             Cover(thumb, size - 12.dp, circle,
                 fallback = if (circle) Icons.Rounded.Person else Icons.Rounded.MusicNote)
+            if (picking) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (picked) MaterialTheme.colorScheme.primary
+                            else Color.Black.copy(alpha = 0.35f),
+                    border = if (picked) null else BorderStroke(2.dp, Color.White),
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp).size(28.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (pickedAt != null) {
+                            Text("$pickedAt", style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimary)
+                        }
+                    }
+                }
+            }
             if (badge != null) {
                 Surface(
                     shape = CircleShape, color = MaterialTheme.colorScheme.primary,
@@ -85,13 +124,15 @@ fun MediaCard(
             title, maxLines = 2, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.titleSmall,
             textAlign = if (circle) TextAlign.Center else TextAlign.Start,
+            color = if (picked) MaterialTheme.colorScheme.onPrimaryContainer else Color.Unspecified,
             modifier = Modifier.fillMaxWidth(),
         )
         if (!subtitle.isNullOrEmpty()) {
             Text(
                 subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (picked) MaterialTheme.colorScheme.onPrimaryContainer
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = if (circle) TextAlign.Center else TextAlign.Start,
                 modifier = Modifier.fillMaxWidth(),
             )

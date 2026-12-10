@@ -1,4 +1,24 @@
-## 2026-12-10 — Blank notifications on the desktop (v1.16.1)
+## 2026-12-10 — Merge playlists found in search (v1.17.0)
+
+### Added
+- **What**: in Search, playlists and albums can be merged into one of your own playlists, on the desktop and on Android. Press "Merge…" by the Playlists or Albums heading (Android: "Merge…" on those headings or a long press on a card; picked cards show their order), pick two or more, then "Merge N into a playlist". Save to a new playlist, with a name suggested from the ones picked ("Blues Rock + Southern Rock", or "… + 2 more"), or add to an existing one. A plain click still opens a playlist.
+- **Why**: requested ("add possibility to merge searched playlists on desktop and mobile").
+- **Rules** (`desktop/muzika/merge.py`, mirrored in `android/.../sources/Merge.kt`, same tests on both sides):
+  - Lists are joined in the order they were picked.
+  - A song in more than one list is kept once: the same track, or the same title and main artist ("Song" and "Song (Remastered)" by one band). A cover by another band is kept.
+  - Unnamed parts of mixes ("Part 1") are matched by track only, so two mixes never lose each other's parts.
+  - Every list is read in full (desktop: no 200-song cap; Android: InnerTube continuations past the first 100). Long videos become their songs before the lists are combined, and a list that cannot be read is named and skipped.
+
+### Tests
+- Desktop: 170 passed (4 new in `tests/test_merge.py`). In the real window, three "blues rock playlist" results of 60, 39 and 50 songs were merged into one playlist of 129 (20 repeats kept once, every id unique), in the order picked. The suggested name was "Blues Music Playlist - Best Blues Songs of All Time + 2 more", and the playlist reached `muzika-library.json`.
+- Android: 129 passed (4 new in `MergeTest`). Emulator (api36), debug build:
+  - Three "outlaw country playlist" results (153 + 52 + 170 rows) became 231 songs (144 kept once), in the desktop's order, with the name prefilled. They reached `muzika-library.json` with no duplicate ids.
+  - Two "dark country" playlists added to that existing playlist: 105 repeats dropped (the same 105 as the desktop). A known long video went in as its 13 songs.
+  - An album plus a playlist merged into a new playlist.
+  - Cancel, Back and closing the sheet saved nothing.
+  - Offline, the toast named the unreadable lists and kept the picks, and retrying worked once the network was back.
+
+## 2026-12-10 — Blank notifications on the desktop (fix, shipped in v1.17.0)
 
 ### Fixed
 - **What**: desktop notifications ("toasts") with an "&" in a title showed up empty, just a close button over the play button. Example: "26 songs in “…DV8's Felonies & Melodies…”". Notifications are now plain text. This also fixed older ones such as "Removed “Rock & Roll”", and folder names in Settings.

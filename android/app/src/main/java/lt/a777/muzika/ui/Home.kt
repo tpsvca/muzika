@@ -220,18 +220,35 @@ private class Shortcut(
 )
 
 /** One card for anything the catalogue returns, routed by what it is. */
+/**
+ * A card's part in picking several results at once (merging search results).
+ * [pickedAt] is its place in the order picked, from 1, or null when not picked.
+ */
+class CardPick(val picking: Boolean, val pickedAt: Int?, val toggle: () -> Unit)
+
 @Composable
-fun CatalogueCard(item: Innertube.Item, nav: Nav, size: androidx.compose.ui.unit.Dp = 156.dp) {
+fun CatalogueCard(
+    item: Innertube.Item,
+    nav: Nav,
+    size: androidx.compose.ui.unit.Dp = 156.dp,
+    /** Set where playlists and albums can be picked; a long press starts picking. */
+    pick: CardPick? = null,
+) {
+    // While picking, a tap picks instead of opening; a long press always picks.
+    fun open(push: () -> Unit): () -> Unit =
+        if (pick != null && pick.picking) pick.toggle else push
     when (item.kind) {
         Innertube.ARTIST -> MediaCard(item.title, null, item.thumb, circle = true, size = size) {
             nav.push(Dest.ArtistPage(item.id, item.title, item.thumb))
         }
-        Innertube.ALBUM -> MediaCard(item.title, item.subtitle, item.thumb, size = size) {
-            nav.push(Dest.AlbumPage(item.id, item.title, item.thumb))
-        }
-        Innertube.PLAYLIST -> MediaCard(item.title, item.subtitle, item.thumb, size = size) {
-            nav.push(Dest.OnlinePlaylist(item.id, item.title, item.thumb))
-        }
+        Innertube.ALBUM -> MediaCard(item.title, item.subtitle, item.thumb, size = size,
+            picking = pick?.picking == true, pickedAt = pick?.pickedAt,
+            onLongClick = pick?.toggle,
+            onClick = open { nav.push(Dest.AlbumPage(item.id, item.title, item.thumb)) })
+        Innertube.PLAYLIST -> MediaCard(item.title, item.subtitle, item.thumb, size = size,
+            picking = pick?.picking == true, pickedAt = pick?.pickedAt,
+            onLongClick = pick?.toggle,
+            onClick = open { nav.push(Dest.OnlinePlaylist(item.id, item.title, item.thumb)) })
         else -> MediaCard(item.title, item.subtitle, item.thumb, size = size,
             badge = Icons.Rounded.PlayArrow) {
             MuzikaPlayer.setQueue(listOf(item.toTrack()), 0, false)

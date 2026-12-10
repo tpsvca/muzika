@@ -38,6 +38,12 @@
   background-color: alpha(currentColor, 0.07);
 }
 
+/* Picked for a merge (Search → Merge…) */
+.tile.picked {
+  background-color: alpha(@accent_bg_color, 0.18);
+  box-shadow: inset 0 0 0 3px @accent_bg_color;
+}
+
 .shelf {
   margin-bottom: 4px;
 }

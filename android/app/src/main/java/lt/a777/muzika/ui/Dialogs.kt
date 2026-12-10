@@ -169,6 +169,12 @@ fun PlaylistPicker(
     onDismiss: () -> Unit,
     toast: (String) -> Unit,
     onChanged: () -> Unit,
+    /** Prefilled for "New playlist…" - a merge names its playlist after what went into it. */
+    suggestedName: String = "",
+    /** Said above the choices when what is being saved is not obvious ("Save 120 merged songs"). */
+    heading: String? = null,
+    /** A line under [heading]: what else is worth knowing before choosing. */
+    note: String? = null,
 ) {
     var playlists by remember { mutableStateOf(emptyList<Store.Playlist>()) }
     var creating by remember { mutableStateOf(false) }
@@ -199,7 +205,7 @@ fun PlaylistPicker(
     }
 
     if (creating) {
-        NameDialog("New playlist", "", "Create", onDismiss = { creating = false }) { name ->
+        NameDialog("New playlist", suggestedName, "Create", onDismiss = { creating = false }) { name ->
             scope.launch {
                 val id = withContext(Dispatchers.IO) { Store.createPlaylist(name) }
                 addTo(id, name)
@@ -210,8 +216,19 @@ fun PlaylistPicker(
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+            if (heading != null) {
+                Text(heading, style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp))
+                if (note != null) {
+                    Text(note, style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             ListItem(
                 headlineContent = { Text("New playlist…") },
+                supportingContent = suggestedName.ifEmpty { null }?.let { { Text("“$it”") } },
                 leadingContent = { Icon(Icons.Filled.Add, null) },
                 modifier = Modifier.clickable { creating = true }
             )

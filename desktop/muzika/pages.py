@@ -308,11 +308,70 @@ class MoodPage(BasePage):
         self.show_content(self.scrolled(flow))
 
 
-class SearchPage(BasePage):
+def _merge_label(count: int) -> str:
+    return f"Merge {count} into a playlist" if count > 1 else "Pick at least two"
+
+
+class _MergeMixin:
+    """Search results: pick playlists and albums, merge them into one."""
+
+    def _on_tile_clicked(self, tile, item: dict) -> None:
+        if not self._merging or item.get("kind") not in (api_mod.PLAYLIST, api_mod.ALBUM):
+            self.ctx.open_item(item)
+            return
+        if item in self._picked:
+            self._picked.remove(item)
+            tile.remove_css_class("picked")
+        else:
+            self._picked.append(item)
+            tile.add_css_class("picked")
+        self._sync_merge_buttons()
+
+    def _on_merge_toggled(self, toggle) -> None:
+        active = toggle.get_active()
+        if active == self._merging:
+            return
+        self._merging = active
+        for other in self._merge_toggles:
+            if other is not toggle and other.get_active() != active:
+                other.set_active(active)
+        if not active:
+            self._picked = []
+            for tile in self._tiles:
+                tile.remove_css_class("picked")
+        else:
+            self.ctx.toast("Click the playlists and albums to merge, then press Merge")
+        self._sync_merge_buttons()
+
+    def _sync_merge_buttons(self) -> None:
+        for button in self._merge_buttons:
+            button.set_visible(self._merging)
+            button.set_label(_merge_label(len(self._picked)))
+            button.set_sensitive(len(self._picked) > 1)
+        for toggle in self._merge_toggles:
+            toggle.set_label("Cancel" if self._merging else "Merge…")
+
+    def _merge_picked(self) -> None:
+        picked = list(self._picked)
+        if len(picked) < 2:
+            return
+        for toggle in self._merge_toggles:
+            toggle.set_active(False)
+        self.ctx.merge_items(picked)
+
+
+class SearchPage(_MergeMixin, BasePage):
     def __init__(self, ctx):
         super().__init__(ctx, "Search")
         self._latest = tasks.Latest()
         self._filter: str | None = None
+        # Merging: playlists and albums picked from the results, in the
+        # order they were picked.
+        self._merging = False
+        self._picked: list[dict] = []
+        self._merge_buttons: list[Gtk.Button] = []
+        self._merge_toggles: list[Gtk.ToggleButton] = []
+        self._tiles: list = []
 
         self._entry = Gtk.SearchEntry()
         self._entry.set_placeholder_text("Songs, albums, artists, playlists…")
@@ -471,12 +530,31 @@ class SearchPage(BasePage):
         for item in others:
             by_kind.setdefault(item["kind"], []).append(item)
         labels = {api_mod.PLAYLIST: "Playlists", api_mod.ALBUM: "Albums", api_mod.ARTIST: "Artists"}
+        self._merging, self._picked = False, []
+        self._merge_buttons, self._merge_toggles, self._tiles = [], [], []
         for kind, label in labels.items():
             items = by_kind.get(kind)
             if not items:
                 continue
-            heading = Gtk.Label(label=label, xalign=0.0)
+            heading = Gtk.Label(label=label, xalign=0.0, hexpand=True)
             heading.add_css_class("title-4")
+            head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            head.append(heading)
+            if kind in (api_mod.PLAYLIST, api_mod.ALBUM):
+                merge_go = Gtk.Button(label="Merge")
+                merge_go.add_css_class("suggested-action")
+                merge_go.add_css_class("pill")
+                merge_go.set_visible(False)
+                merge_go.connect("clicked", lambda _b: self._merge_picked())
+                toggle = Gtk.ToggleButton(label="Merge…")
+                toggle.add_css_class("pill")
+                toggle.set_tooltip_text("Pick several playlists or albums and merge them "
+                                        "into one of your playlists")
+                toggle.connect("toggled", self._on_merge_toggled)
+                head.append(merge_go)
+                head.append(toggle)
+                self._merge_buttons.append(merge_go)
+                self._merge_toggles.append(toggle)
             flow = Gtk.FlowBox()
             flow.set_selection_mode(Gtk.SelectionMode.NONE)
             flow.set_max_children_per_line(6)
@@ -484,10 +562,11 @@ class SearchPage(BasePage):
             flow.set_row_spacing(12)
             for item in items:
                 tile = Tile(item)
-                tile.connect("clicked", lambda _b, it=item: self.ctx.open_item(it))
+                tile.connect("clicked", lambda b, it=item: self._on_tile_clicked(b, it))
+                self._tiles.append(tile)
                 flow.append(tile)
             section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            section.append(heading)
+            section.append(head)
             section.append(flow)
             box.append(section)
 

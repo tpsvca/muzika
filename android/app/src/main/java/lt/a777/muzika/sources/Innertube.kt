@@ -388,14 +388,28 @@ object Innertube {
             .filter { it.isNotEmpty() }.joinToString(" • "), cover, tracks)
     }.getOrNull()
 
-    fun playlist(playlistId: String): Page? = runCatching {
+    /**
+     * A playlist page. The first answer carries its first 100 rows only, which
+     * is plenty to look at; [everything] follows the continuations to the end,
+     * for when the songs are being kept (a merge that quietly stopped at 100
+     * would lose the rest without a word). With [everything], a page that
+     * fails part-way fails the whole playlist rather than returning a part.
+     */
+    fun playlist(playlistId: String, everything: Boolean = false): Page? = runCatching {
         val id = if (playlistId.startsWith("VL")) playlistId else "VL$playlistId"
         val response = browse(id)
         val header = response.o("contents").o("twoColumnBrowseResultsRenderer")
             .a("tabs").o(0).o("tabRenderer").o("content").o("sectionListRenderer")
             .a("contents").o(0).o("musicResponsiveHeaderRenderer")
-        val tracks = sections(response).flatMap { shelfItems(it) }
-            .filter { it.playable }.map { it.toTrack() }
+        val sections = sections(response)
+        val rows = sections.flatMap { shelfItems(it) }.toMutableList()
+        if (everything) {
+            val firstPage = sections.firstNotNullOfOrNull {
+                it.o("musicPlaylistShelfRenderer").a("contents")
+            }?.objects().orEmpty()
+            rows += remainingRows(firstPage)
+        }
+        val tracks = rows.filter { it.playable }.map { it.toTrack() }
         Page(
             runs(header.o("title")).ifEmpty { "Playlist" },
             runs(header.o("straplineTextOne")),
@@ -403,6 +417,49 @@ object Innertube {
             tracks,
         )
     }.getOrNull()
+
+    /** Pages a long list may run to: 100 rows each, so ten thousand songs. */
+    private const val MAX_PAGES = 100
+
+    /**
+     * Where a list goes on from: the token in the `continuationItemRenderer`
+     * that ends a page. It sometimes sits inside a `commandExecutorCommand`
+     * next to other commands, so those are looked through as well.
+     */
+    private fun continuationToken(last: JSONObject?): String? {
+        val endpoint = last.o("continuationItemRenderer").o("continuationEndpoint")
+        endpoint.o("continuationCommand")?.optString("token")?.ifEmpty { null }
+            ?.let { return it }
+        return endpoint.o("commandExecutorCommand").a("commands")?.objects()
+            ?.firstNotNullOfOrNull { command ->
+                command.o("continuationCommand")
+                    ?.takeIf { it.optString("request") == "CONTINUATION_REQUEST_TYPE_BROWSE" }
+                    ?.optString("token")?.ifEmpty { null }
+            }
+    }
+
+    /** The rows after [firstPage], page by page until the list ends. */
+    private fun remainingRows(firstPage: List<JSONObject>): List<Item> {
+        val out = mutableListOf<Item>()
+        val asked = hashSetOf<String>()
+        var token = continuationToken(firstPage.lastOrNull())
+        // A token seen twice would loop forever; so would a list that never ends.
+        while (token != null && asked.add(token) && asked.size <= MAX_PAGES) {
+            val page = call("browse", JSONObject().put("continuation", token))
+                .a("onResponseReceivedActions").o(0).o("appendContinuationItemsAction")
+                .a("continuationItems")?.objects()
+                // A token promised more; an answer without it is a failure
+                // (an error page, say), not the end of the list.
+                ?: error("Page ${asked.size + 1} of the playlist could not be read")
+            val rows = page.mapNotNull { entry ->
+                entry.o("musicResponsiveListItemRenderer")?.let { parseRow(it) }
+            }
+            if (rows.isEmpty()) break
+            out += rows
+            token = continuationToken(page.lastOrNull())
+        }
+        return out
+    }
 
     fun artist(channelId: String): Page? = runCatching {
         val response = browse(channelId)

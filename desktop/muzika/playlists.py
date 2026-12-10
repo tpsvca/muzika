@@ -40,7 +40,8 @@ def ask_for_name(parent, heading: str, initial: str, accept: str, on_accept) -> 
     entry.grab_focus()
 
 
-def choose_playlist(ctx, tracks: list[dict], parent) -> None:
+def choose_playlist(ctx, tracks: list[dict], parent, suggested_name: str = "",
+                    heading: str = "Add to Playlist") -> None:
     """Pick a playlist to add `tracks` to, or make a new one."""
     store = ctx.store
 
@@ -57,7 +58,7 @@ def choose_playlist(ctx, tracks: list[dict], parent) -> None:
         ctx.refresh_library()
 
     dialog = Adw.Dialog()
-    dialog.set_title("Add to Playlist")
+    dialog.set_title(heading)
     dialog.set_content_width(420)
     dialog.set_content_height(460)
 
@@ -81,7 +82,7 @@ def choose_playlist(ctx, tracks: list[dict], parent) -> None:
         def create(name):
             playlist_id = store.create_playlist(name)
             add_to(playlist_id, name)
-        ask_for_name(parent, "New Playlist", "", "Create", create)
+        ask_for_name(parent, "New Playlist", suggested_name, "Create", create)
 
     new_row.connect("activated", make_new)
     new_group.add(new_row)
