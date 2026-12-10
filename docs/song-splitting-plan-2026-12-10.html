@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Muzika song splitting plan</title>
+<meta name="claude:search" content="A decision report for the Muzika music player: how to split hour-long YouTube mixes into separate songs, which catalogue sources (Spotify, Deezer, MusicBrainz, Apple) to add, and an in-app Spotify playlist import. It shows a loudness waveform of a real mix with the detected cuts, test results per video, an evaluated proposal, a phased plan, and a list of decisions with approve, change or reject buttons and comment boxes.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a decision report for the app's owner, conclusion first, every fact kept
+   IDEA Muzika's own track list: the mix as one long row, then cut into rows the way the app would show it
+   PICTURE the loudness curve of the 65-minute "Rock 'n' Rebels" mix with every detected cut and the 20 named songs
+   COLOUR white ground, Muzika purple leading, coral for cuts, quiet violet-grey panels; night is the same on #141218
+   TYPE Inter Tight 800 display + Inter text (GNOME's Adwaita Sans is Inter-based)
+   LAYOUT title and verdict across the top, waveform full width beneath, song rows under it; everything stacks below 600px */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#141218);--ink:light-dark(#1d1b20,#ece6f0);--mute:light-dark(#5f5a66,#b3abbd);--line:light-dark(#e4dfea,#35303d);--panel:light-dark(#f6f2fa,#1e1b24);--pur:light-dark(#8a3db6,#c48ef0);--pur2:light-dark(#efe3f8,#3a2a4a);--cut:light-dark(#e5484d,#ff7a7e);--ok:light-dark(#1d7a4f,#6fd5a0);--warn:light-dark(#a35a00,#f0b45c)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,"Adwaita Sans",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,3.5vw,52px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1180px;margin:0 auto}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;letter-spacing:-.02em;line-height:1.08;text-wrap:balance;margin:0}
+h1{font-size:clamp(32px,4.6vw,50px);font-weight:800;max-width:20ch}
+h2{font-size:clamp(24px,2.6vw,32px);font-weight:800;margin-bottom:14px}
+h3{font-size:19px;font-weight:600;margin-bottom:6px}
+p{margin:0 0 12px;max-width:72ch}
+a{color:var(--pur)}
+.top{background:var(--pur);color:#fff}
+.top .wrap{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:end}
+.top h1{margin-bottom:16px}
+.top p{color:#f3e9fb;font-size:17px}
+.top .lead{font-size:19px;color:#fff;font-weight:500}
+.kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.kpi{background:rgba(255,255,255,.12);border-radius:12px;padding:12px 14px}
+.kpi b{display:block;font:800 clamp(28px,3.4vw,40px)/1 "Inter Tight",sans-serif}
+.kpi span{font-size:14px;color:#f3e9fb}
+nav.scroll{display:flex;gap:6px;overflow-x:auto;padding:10px max(5vw,16px);border-bottom:1px solid var(--line);background:var(--bg)}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+nav a{flex:none;text-decoration:none;color:var(--ink);font-size:14px;padding:6px 12px;border-radius:99px;background:var(--panel)}
+nav a:hover{background:var(--pur2)}
+.fig{position:relative;height:clamp(200px,26vw,290px);margin-top:8px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font:13px Inter,sans-serif;fill:var(--mute);paint-order:stroke;stroke:var(--bg);stroke-width:4px}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--mute);margin:8px 0 14px}
+.legend i{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:6px;background:var(--cut)}
+.legend i.d{background:repeating-linear-gradient(90deg,var(--cut) 0 4px,transparent 4px 7px)}
+.rows{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:0 18px;border-top:1px solid var(--line)}
+.row{display:grid;grid-template-columns:2.2em minmax(0,1fr) auto;gap:8px;align-items:center;padding:7px 4px;border-bottom:1px solid var(--line);font-size:15px}
+.row .n{color:var(--mute);font-variant-numeric:tabular-nums;text-align:right}
+.row .t{white-space:nowrap;color:var(--mute);font-variant-numeric:tabular-nums;font-size:14px}
+.row .x{font-size:12.5px;color:var(--cut);margin-left:6px}
+.row.hl{background:var(--pur2)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th{text-align:left;font-weight:600;font-size:14px;color:var(--mute);border-bottom:2px solid var(--ink);padding:8px 10px 8px 0}
+td{border-bottom:1px solid var(--line);padding:9px 10px 9px 0;vertical-align:top}
+td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.tag{display:inline-block;font-size:13px;font-weight:600;padding:1px 8px;border-radius:99px;white-space:nowrap}
+.g{background:color-mix(in srgb,var(--ok) 16%,transparent);color:var(--ok)}
+.y{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.r{background:color-mix(in srgb,var(--cut) 16%,transparent);color:var(--cut)}
+.p{background:var(--pur2);color:var(--pur)}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(18px,3vw,40px)}
+.panel{background:var(--panel);border-radius:14px;padding:18px 20px}
+.panel p:last-child{margin-bottom:0}
+ul{margin:0 0 12px;padding-left:1.2em}
+li{margin-bottom:5px}
+code{font:14px/1.4 ui-monospace,SFMono-Regular,monospace;background:var(--panel);padding:1px 5px;border-radius:5px;overflow-wrap:anywhere}
+pre{background:var(--panel);border-radius:10px;padding:12px 14px;overflow-x:auto;font-size:14px}
+.flow{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin:14px 0}
+.step{border-radius:12px;padding:12px;background:var(--panel);border-top:4px solid var(--pur)}
+.step b{display:block;font-size:15px}
+.step span{font-size:14px;color:var(--mute)}
+.step.off{border-top-color:var(--line);opacity:.75}
+.mock{border:1px solid var(--line);border-radius:14px;overflow:hidden;max-width:620px}
+.mock .h{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 12px;background:var(--pur2)}
+.mock .sq{width:40px;height:40px;border-radius:6px;background:linear-gradient(135deg,#3a1d10,#c2410c)}
+.mock .s{display:grid;grid-template-columns:2.4em minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:7px 12px 7px 26px;border-top:1px solid var(--line);font-size:14.5px}
+.mock .s .t{color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap}
+.mock .s.on{color:var(--pur);font-weight:600}
+.mock small{color:var(--mute);font-size:13px}
+/* decisions */
+.dec{border:1px solid var(--line);border-radius:14px;padding:16px 18px;margin-bottom:12px;background:var(--bg)}
+.dec.done{border-color:var(--pur)}
+.dec .q{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.dec .id{font-weight:700;color:var(--pur)}
+.dec .rec{font-size:14px;color:var(--mute);margin:4px 0 10px}
+.opts{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.opts button{font:500 15px Inter,sans-serif;min-height:44px;padding:8px 14px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer;text-align:left}
+.opts button:hover{border-color:var(--pur)}
+.opts button:focus-visible,textarea:focus-visible,.bar button:focus-visible{outline:3px solid var(--pur);outline-offset:2px}
+.opts button[aria-pressed=true]{background:var(--pur);border-color:var(--pur);color:#fff}
+.opts button em{font-style:normal;font-size:12.5px;opacity:.8;display:block}
+textarea{width:100%;min-height:52px;font:16px/1.4 Inter,sans-serif;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--ink);resize:vertical}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 0 18px}
+.bar button{font:600 15px Inter,sans-serif;min-height:44px;padding:8px 16px;border-radius:10px;border:0;background:var(--pur);color:#fff;cursor:pointer}
+.bar button.sec{background:var(--panel);color:var(--ink);border:1px solid var(--line)}
+#status{font-size:14px;color:var(--mute)}
+.count{font-weight:600}
+footer{color:var(--mute);font-size:14px}
+@media(max-width:900px){.top .wrap,.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 6px 6px 0}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0;text-align:right}.stack td::before{content:attr(data-l);color:var(--mute);text-align:left;flex:none;max-width:45%}.stack td.num{white-space:normal}}
+@media(prefers-reduced-motion:no-preference){.dec{transition:border-color .2s}}
+</style>
+</head>
+<body>
+<header class="band top">
+ <div class="wrap">
+  <div>
+   <h1>Split long mixes into songs: build it, but cheaper than the proposal says</h1>
+   <p class="lead">I tested your 9-video playlist. Chapters already split 5 of the mixes. Plain silence detection finds the songs in the other 4, so no fingerprinting service and no AI analysis are needed.</p>
+   <p>Below: what I measured, what to keep and change from the proposal, the catalogue sources (Spotify, Deezer and the rest), the Spotify import, and the decisions I need from you. Nothing has been changed in Muzika yet.</p>
+  </div>
+  <div class="kpis">
+   <div class="kpi"><b>5 / 9</b><span>mixes split by their own chapters (105 songs)</span></div>
+   <div class="kpi"><b>4 / 9</b><span>no timestamps anywhere: silence detection splits them</span></div>
+   <div class="kpi"><b>≤1.4 s</b><span>error of silence cuts against real chapters (12 of 12)</span></div>
+   <div class="kpi"><b>16 s</b><span>to analyse a 65-min mix (24 MB low-bitrate stream)</span></div>
+  </div>
+ </div>
+</header>
+<nav class="scroll" aria-label="Sections">
+ <a href="#tested">Tested</a><a href="#proposal">Proposal review</a><a href="#design">How it works in Muzika</a><a href="#catalogue">Catalogue sources</a><a href="#spotify">Spotify import</a><a href="#plan">Plan</a><a href="#decide">Decisions</a>
+</nav>
+
+<section class="band" id="tested">
+ <div class="wrap">
+  <h2>One 65-minute video, 20 songs, no timestamps</h2>
+  <p>"Rock 'n' Rebels – ULTIMATE Southern Rock Mix" has no chapters and no tracklist. Silence detection made 14 cuts. Its description links the album on Spotify and Apple Music, and Apple's free lookup gave the album's 20 track lengths in order. Those lengths named every segment and placed the 7 cuts hidden inside crossfades. 19 of 20 songs land within 2 s of the album length.</p>
+  <div class="fig"><svg id="wave" role="img" aria-label="Loudness of the 65-minute mix with 20 song boundaries"></svg></div>
+  <div class="legend"><span><i></i>cut found by silence</span><span><i class="d"></i>cut placed from album track lengths (songs crossfade)</span></div>
+  <div class="rows" id="songs"></div>
+  <p style="margin-top:12px;font-size:14px;color:var(--mute)">"Dust and Fury" runs 20 s longer on YouTube than on the album, which is the one mismatch. Data: yt-dlp metadata, ffmpeg <code>silencedetect=noise=-40dB:d=1</code>, iTunes lookup of album 1802137889, measured 2026-12-10.</p>
+
+  <h3 style="margin-top:28px">All 9 videos in your playlist</h3>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Video</th><th>Channel</th><th class="num">Length</th><th>What splits it</th><th>Result</th></tr></thead>
+   <tbody id="vids"></tbody>
+  </table></div>
+  <div class="two" style="margin-top:20px">
+   <div class="panel"><h3>Silence detection is accurate on this kind of mix</h3><p>On "No One Came To Mourn Me" I compared ffmpeg's silence cuts with the video's own 13 chapters. All 12 boundaries agreed to within 1.4 s, most within 0.5 s. These are playlists of whole songs with short gaps. They aren't beat-matched DJ sets, which is where the proposal's harder methods would be needed.</p></div>
+   <div class="panel"><h3>Fingerprinting would find little here</h3><p>Shazam-style services identify songs already in their database. Several of these channels publish their own, apparently generated songs ("cinematic AI art" in one description), which no database holds. Paying per hour of audio to get "not found" is the wrong trade. Muzika can tell repeats apart on its own: in "Best Dark Country Songs" the audio of parts 1–5 matches parts 6–10, so it holds 5 songs played twice.</p></div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="proposal" style="background:var(--panel)">
+ <div class="wrap">
+  <h2>Proposal review: right idea, two methods to drop, one to add</h2>
+  <p>The core is sound: songs as virtual tracks with a start and an end, streamed from the original video, with no download and no cutting. What changes is the detection order and how playback is done.</p>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Proposal says</th><th>Verdict</th><th>Why</th></tr></thead>
+   <tbody id="review"></tbody>
+  </table></div>
+ </div>
+</section>
+
+<section class="band" id="design">
+ <div class="wrap">
+  <h2>How it works in Muzika</h2>
+  <div class="two">
+   <div>
+    <h3>What you see</h3>
+    <ul>
+     <li>A long video stays <b>one row</b> in your playlist, with a "26 songs" chevron that opens its songs underneath, as in the sketch.</li>
+     <li><b>Play</b> or <b>Shuffle</b> queues it song by song. Next and previous jump by song, and shuffle mixes the songs.</li>
+     <li>Now Playing, the widget, the notification and MPRIS show the <b>song</b>, with "from DV8 – Felonies &amp; Melodies" underneath. Lyrics and song radio use the song's name.</li>
+     <li>Each song can be <b>favourited, added to a playlist or handed off</b> like any other track.</li>
+     <li>The ⋮ menu gets <b>Edit songs</b>: rename, join with the next, or "split here" at the playing position. Your corrections always win over detection.</li>
+    </ul>
+    <h3>What runs where</h3>
+    <ul>
+     <li><b>Chapters</b>: both apps, instantly. yt-dlp on the desktop, NewPipeExtractor on the phone.</li>
+     <li><b>Silence detection</b>: desktop only, in the background, on videos of 20 min or longer that have no chapters. It reads the 50 kbit/s audio stream through ffmpeg and finds the cuts. The phone gets the result through the sync folder and never analyses anything.</li>
+     <li>Results are cached per video and synced in a new <code>muzika-splits.json</code> beside the library file, so the sync format stays additive.</li>
+    </ul>
+   </div>
+   <div>
+    <div class="mock" aria-label="Sketch of a playlist row opened into songs">
+     <div class="h"><div class="sq"></div><div><b>Outlaw Country Southern Rock… Full Album</b><br><small>DV8 · 26 songs from chapters</small></div><small>1:20:59 ⌄</small></div>
+     <div class="s"><span class="t">1</span><span>Felonies and Melodies</span><span class="t">0:00</span><span class="t">2:57</span></div>
+     <div class="s on"><span class="t">▶ 2</span><span>Backseat Loaded</span><span class="t">2:57</span><span class="t">3:00</span></div>
+     <div class="s"><span class="t">3</span><span>Dead Men Don't Dial</span><span class="t">5:57</span><span class="t">2:55</span></div>
+     <div class="s"><span class="t">4</span><span>Hells My Hometown</span><span class="t">8:52</span><span class="t">2:53</span></div>
+     <div class="s"><span class="t">…</span><span><small>22 more</small></span><span></span><span></span></div>
+    </div>
+    <p style="font-size:14px;color:var(--mute);margin-top:8px">Sketch with real chapter data from the first video.</p>
+    <h3 style="margin-top:18px">Under the hood</h3>
+    <ul>
+     <li>A song is a track whose id is <code>H05hKwh7sfY#t=177</code>, plus <code>parent</code>, <code>start_ms</code> and <code>end_ms</code>. The stream URL cache is keyed by the parent, so 26 songs cost one extraction.</li>
+     <li><b>Desktop</b>: no GStreamer SEGMENT seeks. The player keeps an offset: it seeks to the start, reports the position relative to it, and <code>_tick</code> moves on at the end. The next song from the same video just <b>keeps playing</b> with new metadata, so there is no gap and no re-buffering. This fits the existing park, resume and handoff code.</li>
+     <li><b>Android</b>: the same idea. Songs from one video play through one un-clipped media item, and the notification, widget and lock screen get new metadata at each boundary. Media3 clipping is used only for a song played on its own: with YouTube's Opus audio, every clip start flushes the decoder and leaves a small gap, so chaining clips is not gapless.</li>
+     <li>A Muzika build without this feature can't play a song id with <code>#t=</code>, so both apps ship in the same release.</li>
+    </ul>
+   </div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="catalogue" style="background:var(--panel)">
+ <div class="wrap">
+  <h2>Catalogue sources: Spotify is closed to this use, Deezer and MusicBrainz are open</h2>
+  <div class="two">
+   <div>
+    <p><b>Muzika already gets albums, artists, covers and charts from YouTube Music.</b> A new source is worth adding only for what YouTube Music lacks: 1000 px covers, an album's exact track lengths (to name parts of a mix and to match imports), and ISRC codes that identify a recording exactly.</p>
+    <p><b>Spotify for images, albums and songs: no.</b> Since February 2026 a new Spotify developer app needs an owner with Premium and is capped at 5 users. It can read only its owner's own playlists, and search returns at most 10 results. Its Developer Policy (from 7 Jan 2027) forbids products "integrated with streams or any other content from another service". Showing Spotify art over YouTube audio is exactly that, and the terms also forbid keeping copies of its metadata.</p>
+    <p><b>Deezer for extra songs: no audio.</b> Third parties get 30-second previews only, and full tracks are DRM-locked, as the September audio-sources study found. As a <b>catalogue</b>, Deezer is the best keyless one today: tested working, 1000 px covers, album track lengths, ISRC. Its terms allow personal, non-commercial use and forbid a copied database or an on-demand streaming service built on it. So: live lookups only, never stored in bulk.</p>
+   </div>
+   <div class="scroll"><table class="stack">
+    <thead><tr><th>Source</th><th>Today</th><th>Use in Muzika</th></tr></thead>
+    <tbody>
+     <tr><td data-l="Source"><b>Spotify Web API</b></td><td data-l="Today">Own dev app, owner needs Premium, 5 users, own playlists only</td><td data-l="Use"><span class="tag r">No</span></td></tr>
+     <tr><td data-l="Source"><b>Spotify embed page</b></td><td data-l="Today">Keyless, any public playlist, first 100 tracks: title, artist, length. Unofficial</td><td data-l="Use"><span class="tag y">Import by link</span></td></tr>
+     <tr><td data-l="Source"><b>Exportify CSV</b></td><td data-l="Today">Your own playlists, complete; you've used it for 4 of the 5 imports</td><td data-l="Use"><span class="tag g">Import, full</span></td></tr>
+     <tr><td data-l="Source"><b>Deezer</b></td><td data-l="Today">Keyless, 1000 px covers, album lengths, ISRC, charts; 30 s audio only</td><td data-l="Use"><span class="tag g">Covers, lengths</span></td></tr>
+     <tr><td data-l="Source"><b>MusicBrainz + Cover Art Archive</b></td><td data-l="Today">Keyless, open data (CC0), 1 request/s, covers up to 1200 px but patchy for new releases</td><td data-l="Use"><span class="tag g">Fallback</span></td></tr>
+     <tr><td data-l="Source"><b>Apple lookup</b></td><td data-l="Today">Keyless, album track lengths (used in the test above); terms not checked</td><td data-l="Use"><span class="tag y">Fallback</span></td></tr>
+     <tr><td data-l="Source"><b>ListenBrainz</b></td><td data-l="Today">Similar artists keyless; its radio needs a free token</td><td data-l="Use"><span class="tag y">Maybe later</span></td></tr>
+     <tr><td data-l="Source"><b>Last.fm</b></td><td data-l="Today">Pro subscription required since Dec 2026, images excluded</td><td data-l="Use"><span class="tag r">No</span></td></tr>
+     <tr><td data-l="Source"><b>Discogs</b></td><td data-l="Today">Every endpoint now requires sign-in</td><td data-l="Use"><span class="tag r">No</span></td></tr>
+    </tbody>
+   </table></div>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="spotify">
+ <div class="wrap">
+  <h2>Spotify import: you've done it five times by hand, so make it a button</h2>
+  <div class="two">
+   <div>
+    <p>MyTop (467), Metal works (199 of 200), blues and more (173 of 175), blues rock (657 from 738 rows) and Modern Dirty Fuzz (237 of 243) were all imported by a Claude session. The recipe is proven, and the import puts it in the app:</p>
+    <ul>
+     <li><b>Paste a Spotify playlist link</b>: works for any public playlist, but only the first 100 tracks, and it reads an unofficial page that can break.</li>
+     <li><b>Or drop an Exportify CSV</b>: the whole playlist, as before.</li>
+     <li>Each row is searched on YouTube Music. A result counts only if <b>the artist matches</b> and the <b>length is within 25 s</b> of Spotify's, so the studio version is chosen over live versions and covers. Duplicates are caught with the "&amp;" vs "and" and bracket rules learned in October.</li>
+     <li>A <b>review screen</b> lists matched, loose-length and not-found songs before the playlist is created. Misses stay out; they are never filled with a near-miss.</li>
+    </ul>
+   </div>
+   <div class="panel">
+    <h3>Desktop only is enough</h3>
+    <p>A playlist made on the desktop reaches the phone through <code>muzika-library.json</code> within seconds, so the phone needs no import screen of its own. That halves the work.</p>
+    <h3>Not done through Spotify's API</h3>
+    <p>The API would need your own developer app with Premium and would only see your own playlists, which Exportify already does. Spotify's policy allows a user to move their own playlist metadata, which is what the CSV route does.</p>
+    <h3>Same matcher, second job</h3>
+    <p>Rebuilding a mix from studio versions (release 4) reuses this matcher, run on the detected songs instead of CSV rows.</p>
+   </div>
+  </div>
+ </div>
+</section>
+
+
+<section class="band" id="plan">
+ <div class="wrap">
+  <h2>Plan: four releases, each usable on its own</h2>
+  <div class="flow" id="flow"></div>
+  <div class="scroll"><table class="stack">
+   <thead><tr><th>Release</th><th>What you get</th><th>Work</th><th class="num">Effort</th></tr></thead>
+   <tbody id="phases"></tbody>
+  </table></div>
+  <p style="font-size:14px;color:var(--mute);margin-top:10px">Effort counts working sessions, including tests on desktop and the Android emulator, and one check on the Pixel with a release build. Every release gets a CHANGELOG entry and a version bump on both apps.</p>
+ </div>
+</section>
+
+<section class="band" id="decide" style="background:var(--panel)">
+ <div class="wrap">
+  <h2>Your decisions</h2>
+  <p>Pick an answer on each and add a comment wherever you like. Answers save to this page as you go, so I can read them when you tell me you're done. My recommendation is marked on each.</p>
+  <div class="bar"><button id="all">Accept every recommendation</button><button class="sec" id="copy">Copy answers as text</button><span id="status">Not saved yet</span></div>
+  <p><span class="count" id="cnt">0</span> of <span id="tot">0</span> answered</p>
+  <div id="decs"></div>
+  <div class="dec"><h3>Anything else?</h3><textarea id="c-general" aria-label="General comment" placeholder="General comments, priorities, things I missed"></textarea></div>
+  <div class="bar"><button id="save">Save</button><span id="status2"></span></div>
+ </div>
+</section>
+
+<footer class="band"><div class="wrap">Muzika · report written 2026-12-10 for the owner · tests: yt-dlp 2026.08.19, ffmpeg silencedetect, Media3 1.5.0, NewPipeExtractor v0.26.5 · source: <code>docs/song-splitting-plan-2026-12-10.html</code> in the Muzika repo</div></footer>
+
+<script>
+{
+const ENV=[0.627,0.665,0.657,0.648,0.681,0.684,0.672,0.667,0.695,0.674,0.688,0.688,0.681,0.701,0.68,0.695,0.707,0.72,0.671,0.697,0.707,0.704,0.719,0.569,0.597,0.701,0.618,0.67,0.625,0.685,0.675,0.686,0.687,0.677,0.635,0.682,0.662,0.682,0.688,0.662,0.687,0.681,0.651,0.676,0.634,0.671,0.625,0.658,0.694,0.7,0.692,0.706,0.692,0.707,0.699,0.7,0.7,0.696,0.695,0.695,0.692,0.703,0.708,0.706,0.701,0.701,0.704,0.659,0.683,0.618,0.695,0.725,0.726,0.711,0.717,0.519,0.649,0.632,0.652,0.664,0.665,0.674,0.681,0.658,0.659,0.672,0.669,0.677,0.681,0.674,0.64,0.648,0.565,0.67,0.68,0.701,0.617,0.517,0.663,0.666,0.659,0.65,0.659,0.656,0.648,0.653,0.668,0.675,0.671,0.657,0.658,0.663,0.657,0.676,0.662,0.678,0.672,0.669,0.534,0.648,0.648,0.548,0.646,0.676,0.669,0.677,0.674,0.679,0.687,0.688,0.691,0.693,0.702,0.698,0.704,0.703,0.709,0.696,0.694,0.718,0.623,0.633,0.672,0.675,0.715,0.716,0.72,0.718,0.624,0.622,0.67,0.671,0.678,0.68,0.686,0.691,0.654,0.68,0.689,0.688,0.699,0.703,0.682,0.64,0.694,0.708,0.699,0.702,0.666,0.598,0.576,0.653,0.638,0.665,0.667,0.685,0.68,0.672,0.688,0.685,0.686,0.677,0.671,0.682,0.696,0.65,0.505,0.647,0.685,0.632,0.662,0.681,0.676,0.681,0.687,0.688,0.697,0.694,0.692,0.696,0.679,0.698,0.688,0.69,0.697,0.674,0.682,0.706,0.702,0.68,0.701,0.691,0.551,0.672,0.696,0.696,0.708,0.71,0.701,0.684,0.692,0.688,0.706,0.708,0.71,0.71,0.714,0.709,0.698,0.668,0.695,0.696,0.711,0.681,0.697,0.706,0.666,0.639,0.673,0.646,0.641,0.668,0.674,0.661,0.669,0.662,0.686,0.67,0.655,0.665,0.665,0.663,0.658,0.599,0.67,0.676,0.671,0.59,0.655,0.67,0.671,0.668,0.635,0.63,0.689,0.632,0.635,0.652,0.684,0.693,0.674,0.702,0.708,0.693,0.696,0.706,0.7,0.723,0.645,0.688,0.645,0.714,0.714,0.694,0.711,0.553,0.661,0.637,0.576,0.672,0.699,0.693,0.692,0.698,0.696,0.693,0.705,0.703,0.692,0.705,0.694,0.708,0.686,0.717,0.721,0.71,0.723,0.655,0.682,0.718,0.727,0.662,0.562,0.691,0.691,0.697,0.701,0.719,0.705,0.697,0.721,0.698,0.685,0.709,0.715,0.718,0.647,0.716,0.709,0.61,0.588,0.716,0.742,0.706,0.62,0.624,0.659,0.748,0.626,0.665,0.676,0.681,0.682,0.672,0.673,0.676,0.664,0.68,0.688,0.672,0.692,0.671,0.697,0.668,0.691,0.708,0.687,0.708,0.718,0.657,0.638,0.733,0.701,0.618,0.65,0.695,0.569,0.556,0.691,0.69,0.672,0.691,0.699,0.713,0.716,0.696,0.716,0.719,0.703,0.726,0.713,0.705,0.709,0.724,0.733,0.698,0.74,0.73,0.682,0.548,0.694,0.703,0.703,0.651,0.679,0.65,0.672,0.705,0.678,0.676,0.676,0.699,0.684,0.693,0.689,0.698,0.684,0.681,0.692,0.628,0.561,0.642,0.669,0.67,0.684,0.682,0.667,0.676,0.679,0.667,0.688,0.689,0.685,0.678,0.68,0.677,0.683,0.676,0.676,0.673,0.664,0.667,0.658,0.684,0.677,0.674,0.69,0.73,0.694,0.676,0.683,0.675,0.7,0.697,0.694,0.705,0.697,0.687,0.699,0.697,0.709,0.709,0.701,0.708,0.704,0.696,0.626,0.594,0.625,0.659,0.625,0.669,0.643,0.676,0.677,0.677,0.684,0.659,0.64,0.674,0.683,0.674,0.686,0.613,0.684,0.67,0.681,0.65,0.619,0.475];
+const SONGS=[[0,"Dust Off My Soul",192,"silence"],[192,"Dust and Fury",169,"silence"],[382,"Highway Thunder",232,"silence"],[615,"Living Loud and Wild",182,"silence"],[797,"Raised by the Flame (Version 2)",201,"album length"],[998,"Rebel Dust",217,"album length"],[1215,"Rust and Rumble",180,"album length"],[1395,"Southern Dirt Anthem",162,"album length"],[1556,"Steel and Thunder",181,"album length"],[1737,"Through the Thickets",200,"silence"],[1938,"Keep it alive",215,"silence"],[2153,"Whiskey Burnin'",208,"silence"],[2360,"Fire",192,"silence"],[2552,"Whiskey Roads",217,"silence"],[2769,"Runnin' Wild",231,"silence"],[3000,"Thunder",215,"silence"],[3215,"Whiskey and Gasoline",147,"silence"],[3362,"Whiskey and Thunder",220,"album length"],[3582,"Wasted Roads",160,"album length"],[3743,"Raised by the Flame (Version 1)",185,"silence"]];
+const DUR=3929.6;
+const SIL=[192.5,382.0,614.9,796.9,1737.3,1937.8,2152.6,2359.6,2552.4,2769.4,2999.8,3215.3,3362.2,3742.7];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const mmss=t=>{t=Math.round(t);const h=Math.floor(t/3600),m=Math.floor(t%3600/60),s=t%60;return (h?h+':'+String(m).padStart(2,'0'):m)+':'+String(s).padStart(2,'0')};
+const isSil=t=>t===0||SIL.some(s=>Math.abs(s-t)<3);
+
+const s=document.getElementById('wave');
+const draw=()=>{
+ const W=s.clientWidth,H=s.clientHeight,top=8,bot=26,mid=top+(H-top-bot)/2,amp=(H-top-bot)/2,x=t=>t/DUR*W;
+ const bw=W/ENV.length;
+ let h='';
+ const cs=getComputedStyle(document.documentElement);
+ ENV.forEach((v,i)=>{const t=i/ENV.length*DUR;let k=0;for(let j=0;j<SONGS.length;j++)if(SONGS[j][0]<=t)k=j;const a=Math.max(1,v*amp);h+=`<rect x="${(i*bw).toFixed(1)}" y="${(mid-a).toFixed(1)}" width="${Math.max(1,bw-0.6).toFixed(1)}" height="${(2*a).toFixed(1)}" rx="0.5" fill="var(--pur)" opacity="${k%2?0.55:0.95}"/>`});
+ SONGS.forEach((r,j)=>{if(!j)return;const X=x(r[0]).toFixed(1);h+=`<line x1="${X}" x2="${X}" y1="${top}" y2="${H-bot+4}" stroke="var(--cut)" stroke-width="2" ${isSil(r[0])?'':'stroke-dasharray="4 3"'}/>`;});
+ const step=W<520?20:10;
+ for(let m=0;m*60<=DUR;m+=step){const X=x(m*60);h+=`<text x="${Math.min(X+2,W-40).toFixed(1)}" y="${H-6}">${m} min</text>`}
+ if(W>=520)SONGS.forEach((r,j)=>{const X=x(r[0]+r[2]/2);h+=`<text x="${X.toFixed(1)}" y="${top+12}" text-anchor="middle" style="fill:var(--ink);font-weight:600">${j+1}</text>`});
+ s.innerHTML=h;
+};
+const ro=new ResizeObserver(draw);ro.observe(s);
+
+document.getElementById('songs').innerHTML=SONGS.map((r,j)=>`<div class="row"><span class="n">${j+1}</span><span>${esc(r[1])}${isSil(r[0])?'':'<span class="x">in crossfade</span>'}</span><span class="t">${mmss(r[0])}</span></div>`).join('');
+
+const VIDS=[
+ ["Outlaw Country Southern Rock… Felonies & Melodies","DV8","1:20:59","Chapters","26 named songs","g"],
+ ["Dark Country Vol.2","Aventhis","1:00:52","Chapters","20 named songs","g"],
+ ["No One Came To Mourn Me – So I Did","Dark Country Music","42:48","Chapters (silence check: 12/12 cuts within 1.4 s)","13 named songs","g"],
+ ["Rock 'n' Rebels – ULTIMATE Southern Rock Mix","Ain't No Limits","1:05:30","Silence + album lengths from the linked album","20 named songs","g"],
+ ["Dark Country Playlist | Red Harvest","Sinister Saddle","40:48","Silence only","12 parts, no names; one 5:48 part may be two songs","y"],
+ ["Devil's Dust | Dark Country Blues","Dustland Radio","1:10:08","Chapters","20 named songs","g"],
+ ["Best Dark Country Songs for a Sinister Road Trip","Peaceful Piano","31:06","Silence + repeat check","5 songs, each played twice","y"],
+ ["OUTLAW WIFI","DV8","1:15:52","Chapters","26 named songs","g"],
+ ["Ghost Cowboy's Sunset Ballad","Whiskey & Damnation","43:19","Silence only","14 parts, no names; parts of 52 s and 67 s look like false cuts","y"]];
+document.getElementById('vids').innerHTML=VIDS.map(v=>`<tr><td data-l="Video">${esc(v[0])}</td><td data-l="Channel">${esc(v[1])}</td><td class="num" data-l="Length">${v[2]}</td><td data-l="Splits it">${esc(v[3])}</td><td data-l="Result"><span class="tag ${v[5]}">${esc(v[4])}</span></td></tr>`).join('');
+
+const REV=[
+ ["A. YouTube chapters first","Keep","g","Right, and cheaper than it says: yt-dlp already returns <code>chapters</code> with the metadata Muzika fetches anyway. Android gets them from NewPipeExtractor's stream segments. 5 of 9 of your mixes."],
+ ["B. Description timestamps","Already done","g","yt-dlp turns description timestamps into chapters by itself; all 5 chaptered videos had the same list in the description. A small parser is only needed for Android and for odd formats like <code>00:00-02:57 Title</code>."],
+ ["B. Pinned and top comments","Drop for now","y","0 of 9 had a tracklist in the top 40 comments. Fetching comments is slow and costs an extra request per video. Add it later if a real mix needs it."],
+ ["C. Audio fingerprinting (AudD, ACRCloud, Shazam)","Drop","r","AudD costs about $0.30–1.50 per hour of mix. shazamio is free but breaks Shazam's terms, and AcoustID can't match excerpts at all. None of them can name songs that aren't in their database, which describes most of these channels. A local check that compares the mix with itself still finds repeats, and that's free."],
+ ["D. AI segmentation (Essentia, librosa)","Replace with ffmpeg","y","ffmpeg <code>silencedetect</code> alone matched real chapters within 1.4 s. It is already installed and adds no Python ML stack. It struggles only with crossfades, which album lengths or a manual \"split here\" cover."],
+ ["(missing) Album alignment","Add","p","When the description links an album (Spotify, Apple Music, Deezer) or the uploader has one album that fits the length, its track lengths name the parts and place cuts inside crossfades. Free and keyless through Apple or Deezer lookups."],
+ ["GStreamer SEGMENT seeks","Change","y","Works in principle, but fragile on HTTP streams in playbin3 and it fights the existing park, resume and handoff logic. A player-level start/end offset is simpler, and the next song from the same video can keep playing without a gap."],
+ ["ExoPlayer ClippingConfiguration","Change","y","Fine for a single song. Chained clips of one video are not gapless with Opus (Media3 flushes the decoder at each clip start), so consecutive songs play through one un-clipped item, as on the desktop."],
+ ["Id <code>youtube:VIDEO_ID:243000</code>","Change","y","Muzika ids are bare YouTube ids, plus <code>local:</code> for files. <code>VIDEO_ID#t=243</code> keeps that style and reads as a YouTube link with a time."],
+ ["Results in SQLite","Change","y","SQLite stays as the cache, but the phone must not re-detect what the desktop already worked out, and your corrections have to reach both devices. So results also go in a synced <code>muzika-splits.json</code>."],
+ ["Mode 2: rebuild the mix from studio versions","Later","y","Useful for mixes of known catalogue songs. Most songs here have no standalone release on YouTube Music. It reuses the Spotify-import matcher, so it is cheap once that exists."],
+ ["Roadmap of 8 phases, 17–30 days","Shorter","p","With fingerprinting and ML dropped, the useful part is about 6–9 sessions in four releases. See the plan."]];
+document.getElementById('review').innerHTML=REV.map(r=>`<tr><td data-l="Proposal">${r[0]}</td><td data-l="Verdict"><span class="tag ${r[2]}">${r[1]}</span></td><td data-l="Why">${r[3]}</td></tr>`).join('');
+
+const PH=[
+ ["1 · v1.16","Songs inside long videos","Chapters and description lists on both apps; songs play, skip, favourite, go into playlists and hand off; <code>muzika-splits.json</code>; Edit songs (rename, join, split here)","3–4 sessions"],
+ ["2 · v1.17","Mixes without timestamps","Desktop silence detection in the background (20 min and up), repeat check, flags for suspicious short parts, phone reads the results","2 sessions"],
+ ["3 · v1.18","Spotify playlist import + artwork","Paste a Spotify link or drop an Exportify CSV; matcher (artist must match, length within 25 s) with a review screen for misses; Deezer covers and album lists; album alignment for mixes","2–3 sessions"],
+ ["4 · later","Rebuild a mix from studio versions","Optional mode that matches each detected song to its standalone release","1 session"]];
+document.getElementById('phases').innerHTML=PH.map(p=>`<tr><td data-l="Release"><b>${p[0]}</b></td><td data-l="You get">${p[1]}</td><td data-l="Work">${p[2]}</td><td class="num" data-l="Effort">${p[3]}</td></tr>`).join('');
+document.getElementById('flow').innerHTML=[["Chapters","yt-dlp / NewPipe",1],["Description","timestamps",1],["Album lengths","linked album",1],["Silence","ffmpeg, desktop",1],["Your edits","always win",1],["Comments","later",0],["Fingerprinting","dropped",0]].map(f=>`<div class="step${f[2]?'':' off'}"><b>${f[0]}</b><span>${f[1]}</span></div>`).join('');
+
+const DEC=[{"id": "D1", "q": "Build song splitting for long videos?", "o": ["Yes: releases 1 and 2 (chapters, then silence detection)", "Only release 1 (chapters and descriptions)", "Not now"], "r": 0, "why": "Recommended: yes, both. Release 1 alone covers 5 of your 9 mixes; release 2 covers the rest."}, {"id": "D2", "q": "How should a long video look in a playlist?", "o": ["One row that opens into its songs", "Replace the row with its songs when I save it"], "r": 0, "why": "Recommended: one row. Your playlist keeps what you saved, and Play still goes song by song."}, {"id": "D3", "q": "When should the desktop run silence detection?", "o": ["Automatically, for videos of 20 min or more without chapters", "Only when I press \"Find songs\"", "Never"], "r": 0, "why": "Recommended: automatically. It takes about 16 s and 24 MB per hour of mix, in the background."}, {"id": "D4", "q": "Song recognition services (Shazam-style)?", "o": ["Drop them", "Later, optional, with my own AudD key (about $0.30–1.50 per hour of mix)", "Use unofficial Shazam (free, against its terms)"], "r": 0, "why": "Recommended: drop. Most songs on these channels aren't in any recognition database."}, {"id": "D5", "q": "Read tracklists from YouTube comments?", "o": ["Skip for now", "Include in release 1"], "r": 0, "why": "Recommended: skip. 0 of 9 of your mixes had one, and it's slow."}, {"id": "D6", "q": "Let me correct the split (rename, join with next, split here)?", "o": ["Yes, in release 1", "Later"], "r": 0, "why": "Recommended: release 1. Detection is never perfect, and your corrections sync to the phone."}, {"id": "D7", "q": "Where are the splits stored for sync?", "o": ["New file muzika-splits.json beside the library", "Inside muzika-library.json"], "r": 0, "why": "Recommended: separate file. Older builds ignore it, and it doesn't add conflicts to the library file."}, {"id": "D8", "q": "Use Spotify for covers, albums and song info?", "o": ["No: keep YouTube Music, add Deezer and MusicBrainz lookups", "Yes, through my own Spotify developer app anyway"], "r": 0, "why": "Recommended: no. The API needs Premium, sees only your own playlists, and its policy forbids mixing it with YouTube streams."}, {"id": "D9", "q": "What should Deezer be used for?", "o": ["Covers (1000 px) and album track lengths, looked up live", "That, plus Deezer charts in Explore", "Not at all"], "r": 0, "why": "Recommended: covers and lengths only. Deezer can't supply full songs to other apps."}, {"id": "D10", "q": "Spotify playlist import: how?", "o": ["Desktop only: paste a link (first 100) or drop an Exportify CSV", "Both apps get the import screen", "CSV only (no unofficial link reading)"], "r": 0, "why": "Recommended: desktop only. The new playlist reaches the phone through sync within seconds."}, {"id": "D11", "q": "Rebuild a mix from studio versions of its songs?", "o": ["Later (release 4)", "Never", "Sooner, with the import"], "r": 0, "why": "Recommended: later. It mostly helps mixes of known songs, and these are mostly not."}, {"id": "D12", "q": "Which first?", "o": ["Song splitting first, then the Spotify import", "Spotify import first", "Both in one release"], "r": 0, "why": "Recommended: splitting first. It's what you hit while listening; the import already works by asking me."}];
+document.getElementById('tot').textContent=DEC.length;
+const state={};
+try{Object.assign(state,JSON.parse(localStorage.getItem('muz-split-dec')||'{}'))}catch(e){}
+const decs=document.getElementById('decs');
+decs.innerHTML=DEC.map(d=>`<div class="dec" id="d-${d.id}"><div class="q"><span class="id">${d.id}</span><h3>${esc(d.q)}</h3></div><p class="rec">${d.why}</p><div class="opts" role="group" aria-label="${esc(d.q)}">${d.o.map((o,i)=>`<button type="button" data-d="${d.id}" data-i="${i}" aria-pressed="false">${esc(o)}${i===d.r?'<em>recommended</em>':''}</button>`).join('')}</div><textarea id="c-${d.id}" data-c="${d.id}" aria-label="Comment on ${d.id}" placeholder="Comment (optional)"></textarea></div>`).join('');
+const st=document.getElementById('status'),st2=document.getElementById('status2');
+const say=t=>{st.textContent=t;st2.textContent=t};
+const paint=()=>{let n=0;DEC.forEach(d=>{const a=state[d.id]||{};if(a.choice!=null)n++;document.getElementById('d-'+d.id).classList.toggle('done',a.choice!=null);decs.querySelectorAll(`button[data-d="${d.id}"]`).forEach(b=>b.setAttribute('aria-pressed',String(a.choice===+b.dataset.i)));const ta=document.getElementById('c-'+d.id);if(document.activeElement!==ta)ta.value=a.comment||''});const g=document.getElementById('c-general');if(document.activeElement!==g)g.value=(state.general||{}).comment||'';document.getElementById('cnt').textContent=n};
+let db=null;const dirty=new Set();let timer=0;
+const local=()=>{try{localStorage.setItem('muz-split-dec',JSON.stringify(state))}catch(e){}};
+const flush=async()=>{local();if(!db){say(dirty.size?'Saved in this browser only. Use "Copy answers" and paste them to Claude.':'Saved');dirty.clear();return}
+ const ids=[...dirty];dirty.clear();say('Saving…');
+ try{for(const id of ids){const a=state[id]||{};const d=DEC.find(x=>x.id===id);await db.doc('answers/'+id).set({id,question:d?d.q:'General',choice:a.choice!=null&&d?d.o[a.choice]:null,comment:a.comment||'',at:new Date().toLocaleString()})}say('Saved for Claude · '+new Date().toLocaleTimeString())}
+ catch(e){ids.forEach(i=>dirty.add(i));say('Could not save to the page ('+(e&&e.message||'error')+'). Your answers are kept in this browser.')}};
+const touch=id=>{dirty.add(id);local();clearTimeout(timer);timer=setTimeout(flush,900);say('Unsaved changes…')};
+decs.addEventListener('click',e=>{const b=e.target.closest('button[data-d]');if(!b)return;const id=b.dataset.d;state[id]=Object.assign({},state[id],{choice:+b.dataset.i});paint();touch(id)});
+document.addEventListener('input',e=>{const t=e.target;if(t.id==='c-general'){state.general={comment:t.value};touch('general')}else if(t.dataset&&t.dataset.c){const id=t.dataset.c;state[id]=Object.assign({},state[id],{comment:t.value});touch(id)}});
+document.getElementById('all').addEventListener('click',()=>{DEC.forEach(d=>{if(!state[d.id]||state[d.id].choice==null){state[d.id]=Object.assign({},state[d.id],{choice:d.r});dirty.add(d.id)}});paint();local();clearTimeout(timer);flush()});
+document.getElementById('save').addEventListener('click',()=>{DEC.forEach(d=>dirty.add(d.id));dirty.add('general');clearTimeout(timer);flush()});
+const text=()=>DEC.map(d=>{const a=state[d.id]||{};return `${d.id} ${d.q}\n  → ${a.choice!=null?d.o[a.choice]:'(no answer)'}${a.comment?'\n  comment: '+a.comment:''}`}).join('\n')+((state.general||{}).comment?'\nGeneral: '+state.general.comment:'');
+document.getElementById('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText(text());say('Copied. Paste it into the chat.')}catch(e){say('Copy was blocked. Select the text in the boxes by hand.')}});
+paint();
+(async()=>{try{const c=window.claude;if(!c||!c.use)return;const d=await c.use('db');if(!d)return;db=d;
+ const t=setTimeout(()=>say('Could not reach saved answers; working in this browser.'),10000);
+ db.collection('answers').onSnapshot(snap=>{clearTimeout(t);if(snap.metadata&&snap.metadata.fromCache&&!snap.docs.length)return;snap.docs.forEach(x=>{const v=x.data();if(dirty.has(v.id))return;const dd=DEC.find(q=>q.id===v.id);const ch=dd&&v.choice!=null?dd.o.indexOf(v.choice):null;state[v.id]={choice:ch!=null&&ch>=0?ch:null,comment:v.comment||''}});paint();if(snap.docs.length)say('Loaded saved answers')},()=>{clearTimeout(t);say('Saved answers unavailable; working in this browser.')});
+}catch(e){}})();
+}
+</script>
+</body>
+</html>

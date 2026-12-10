@@ -1,3 +1,11 @@
+## 2026-12-10 — Plan: songs inside long mixes, catalogue sources, Spotify import (report only, no code changed)
+
+### Added
+- **What**: `docs/song-splitting-plan-2026-12-10.html`, a decision report on splitting hour-long YouTube mixes into songs, on Spotify/Deezer/MusicBrainz/Last.fm/ListenBrainz/Discogs as catalogue sources, and on an in-app Spotify playlist import. It has 12 decisions with answer buttons and comment boxes.
+- **Why**: requested. It evaluates a pasted "Smart Track Splitting" proposal before anything is built.
+- **Measured on the 9-video playlist "Outlaw country & southern rock with a touch of hip hop"**: 5 videos carry chapters (105 songs) and 4 have no timestamps in chapters, description or top 40 comments. On a chaptered video, ffmpeg `silencedetect=noise=-40dB:d=1` matched all 12 chapter boundaries within 1.4 s. On "Rock 'n' Rebels" (65 min, no timestamps), silence cuts plus the linked album's track lengths (iTunes lookup) named all 20 songs, 19 within 2 s. A local spectral comparison showed "Best Dark Country Songs" is 5 songs played twice. Streaming the 50 kbit/s audio through ffmpeg takes 16 s and 24 MB per 65 min.
+- **Main conclusions**: use chapters, description timestamps, album alignment and silence detection, and drop fingerprinting and ML segmentation. Play consecutive songs of one video through one un-clipped stream on both apps (Media3 clipping is not gapless with Opus). Don't use the Spotify Web API: since Feb 2026 dev-mode apps read only the owner's playlists, and the Developer Policy forbids combining Spotify content with other services' streams. Deezer is keyless for covers and album lengths but offers 30 s audio only.
+
 ## 2026-11-24 — Song radio: a song you looked up and heard out starts its own radio (v1.15.0)
 
 ### Added
