@@ -548,7 +548,10 @@ object Splits {
                     changed = true
                     continue
                 }
-                val new = byId[track.id] ?: asTracks[songAt(entry, segment.startMs)]
+                // By its middle, not its start: a start the desktop moved onto
+                // the real gap a few seconds later must not turn it into the
+                // song before.
+                val new = byId[track.id] ?: asTracks[songAt(entry, (segment.startMs + segment.endMs) / 2)]
                 val fresh = track.copy(id = new.id, title = new.title, artist = new.artist, duration = new.duration)
                 if (fresh != track) changed = true
                 if (fresh.id in seen) changed = true

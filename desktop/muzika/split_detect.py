@@ -415,10 +415,12 @@ def detect(video: dict, use_shazam: bool = True) -> dict:
     album = find_album(info)
     with tempfile.TemporaryDirectory(prefix="muzika-split-") as folder:
         parts: list[dict] = []
+        cuts: list[float] = []
         path = None
         try:
             path = fetch_audio(vid, folder, duration)
-            parts = splits.from_cuts(silence_cuts(path), duration, info["uploader"])
+            cuts = silence_cuts(path)
+            parts = splits.from_cuts(cuts, duration, info["uploader"])
         except Exception as exc:  # noqa: BLE001 - ffmpeg missing, stream gone
             log.warning("silence detection failed for %s: %s", vid, exc)
             if album is None:
@@ -429,9 +431,14 @@ def detect(video: dict, use_shazam: bool = True) -> dict:
             named = (splits.align_album(parts, album["tracks"], artist) if parts else None) \
                 or splits.from_album_lengths(album["tracks"], duration, artist)
             if named:
+                # By lengths alone the starts drift; the gaps in the sound are
+                # right here, so line them up now.
+                if cuts:
+                    named, _moved = splits.snap_to_gaps(named, cuts)
                 for song in named:
                     song["thumb"] = album.get("cover")
-                return dict(entry, status=splits.DONE, method=splits.ALBUM, songs=named)
+                return dict(entry, status=splits.DONE, method=splits.ALBUM, songs=named,
+                            aligned=path is not None)
 
         if not parts or path is None:
             return dict(entry, status=splits.NONE, method=splits.SILENCE, songs=[])
@@ -443,6 +450,19 @@ def detect(video: dict, use_shazam: bool = True) -> dict:
         if use_shazam and shazam_available():
             _name_and_copy(path, parts)
         return dict(entry, status=splits.DONE, method=splits.SILENCE, songs=parts)
+
+
+def align_entry(video_id: str, entry: dict) -> dict:
+    """Songs found from chapters, a tracklist or album lengths, their starts
+    moved onto the real gaps in the sound. Returns the entry stamped now and
+    marked aligned - even when nothing moved, so it is not checked again.
+    """
+    with tempfile.TemporaryDirectory(prefix="muzika-align-") as folder:
+        path = fetch_audio(video_id, folder, float(entry.get("duration") or 0))
+        cuts = silence_cuts(path)
+    songs, moved = splits.snap_to_gaps(entry.get("songs") or [], cuts)
+    log.info("aligned %s: %d of %d song starts moved onto a gap", video_id, moved, len(songs))
+    return dict(entry, songs=songs, aligned=True, updated_at=time.time())
 
 
 def _name_and_copy(path: str, parts: list[dict]) -> int:

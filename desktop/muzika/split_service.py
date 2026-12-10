@@ -33,17 +33,26 @@ class SplitService(GObject.Object):
         "working": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
-    def __init__(self, local_file: Path | None = None, detector=None, namer=None) -> None:
+    def __init__(self, local_file: Path | None = None, detector=None, namer=None,
+                 aligner=None) -> None:
         super().__init__()
         self._file = local_file or LOCAL_FILE
         self._detect = detector or (lambda video: split_detect.detect(video, use_shazam=False))
         self._name = namer or split_detect.name_entry
+        self._align = aligner or split_detect.align_entry
+        # Videos split by their chapters or album lengths, waiting to have
+        # their song starts moved onto the real gaps. Before naming, after
+        # splitting; one that cannot be downloaded is tried again next start.
+        self._aligning: list[str] = []
+        self._align_failed: set[str] = set()
         # Videos split into "Part N"s, waiting for Shazam. Done after every
         # waiting video has been split: naming takes minutes a video, and
         # the songs themselves matter more than their names.
         self._naming: list[str] = []
         self._naming_paused_until = 0.0
         self._entries: dict[str, dict] = splits.read_file(self._file)
+        for video_id in list(self._entries):
+            self._follow_up(video_id, naming=False)
         self._queue: list[dict] = []
         self._running: str | None = None
         self._export_source = 0
@@ -113,6 +122,7 @@ class SplitService(GObject.Object):
         def done(tracks):
             for track in tracks:
                 self.request(track)
+            GLib.idle_add(self._pump)       # aligning waiting from the last run
 
         tasks.run_async(work, done, lambda exc: log.debug("scan failed: %s", exc))
 
@@ -120,7 +130,9 @@ class SplitService(GObject.Object):
         if self._running or not self.enabled:
             return False
         if not self._queue:
-            if self._naming and time.time() >= self._naming_paused_until:
+            if self._aligning:
+                self._align_next()
+            elif self._naming and time.time() >= self._naming_paused_until:
                 self._name_next()
             return False
         video = self._queue.pop(0)
@@ -133,9 +145,7 @@ class SplitService(GObject.Object):
         def done(entry):
             self._running = None
             self._store_entry(video["id"], entry)
-            if split_detect.needs_naming(self._entries.get(video["id"])) \
-                    and video["id"] not in self._naming:
-                self._naming.append(video["id"])
+            self._follow_up(video["id"])
             self.emit("working", "")
             GLib.idle_add(self._pump)
 
@@ -151,6 +161,55 @@ class SplitService(GObject.Object):
 
         tasks.run_async(lambda: self._detect(video), done, failed)
         return False
+
+    def _follow_up(self, video_id: str, naming: bool = True) -> None:
+        """Queue what a split video still needs: aligning, then names.
+
+        Names only for a video split just now: parts Shazam did not know
+        once are not asked about again at every start.
+        """
+        entry = self._entries.get(video_id)
+        if splits.needs_aligning(entry):
+            if video_id not in self._aligning and video_id not in self._align_failed:
+                self._aligning.append(video_id)
+        elif naming and split_detect.needs_naming(entry) and video_id not in self._naming:
+            self._naming.append(video_id)
+
+    @staticmethod
+    def _starts(entry: dict | None) -> list[int]:
+        return [s["start"] for s in (entry or {}).get("songs") or []]
+
+    def _align_next(self) -> None:
+        video_id = self._aligning.pop(0)
+        entry = self._entries.get(video_id)
+        if not splits.needs_aligning(entry):
+            GLib.idle_add(self._pump)
+            return
+        self._running = video_id
+        given = self._starts(entry)
+
+        def done(aligned):
+            self._running = None
+            current = self._entries.get(video_id)
+            # Only onto the very songs it was given: an edit or another
+            # device's answer since then wins.
+            if current is not None and not current.get("edited") \
+                    and not current.get("aligned") and self._starts(current) == given:
+                self._store_entry(video_id, aligned)
+                self._follow_up(video_id)
+            GLib.idle_add(self._pump)
+
+        def failed(exc):
+            self._running = None
+            self._align_failed.add(video_id)
+            log.info("could not line up the songs in %s: %s", video_id, exc)
+            # Named meanwhile all the same.
+            if split_detect.needs_naming(self._entries.get(video_id)) \
+                    and video_id not in self._naming:
+                self._naming.append(video_id)
+            GLib.timeout_add_seconds(5, self._pump)
+
+        tasks.run_async(lambda: self._align(video_id, dict(entry)), done, failed)
 
     def _name_next(self) -> None:
         video_id = self._naming.pop(0)
@@ -279,6 +338,9 @@ class SplitService(GObject.Object):
                 self.request(splits.video_track(vid, entry))
             else:
                 self.emit("changed", vid)
+                # Split on the phone from its chapters: lined up here.
+                self._follow_up(vid, naming=False)
+                GLib.idle_add(self._pump)
         # Requests already merged earlier but never looked at (app restarted).
         for vid, entry in list(self._entries.items()):
             if entry.get("status") == splits.WANTED and not self.pending(vid):

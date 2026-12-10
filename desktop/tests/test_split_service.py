@@ -56,8 +56,11 @@ def folder(tmp_path, monkeypatch):
     return sync_dir
 
 
-def _service(tmp_path, detector):
-    return split_service.SplitService(local_file=tmp_path / "splits.json", detector=detector)
+def _service(tmp_path, detector, aligner=None):
+    # Never the real aligner: it downloads the audio.
+    return split_service.SplitService(
+        local_file=tmp_path / "splits.json", detector=detector,
+        aligner=aligner or (lambda _vid, entry: dict(entry, aligned=True)))
 
 
 def test_a_long_video_is_looked_at_once_and_expands_into_its_songs(tmp_path, folder):
@@ -255,3 +258,65 @@ def test_shazam_that_stops_answering_is_reported_busy(monkeypatch):
     monkeypatch.setattr(split_detect.time, "sleep", lambda s: None)
     with pytest.raises(split_detect.ShazamBusy):
         split_detect.name_with_shazam("x.webm", _unnamed(5)["songs"])
+
+
+def test_chapter_starts_are_moved_onto_the_real_gaps_after_splitting(tmp_path, folder):
+    """Chapters a few seconds off: the songs are there at once, then lined up."""
+    calls = []
+
+    def aligner(vid, entry):
+        calls.append(vid)
+        songs, _ = splits.snap_to_gaps(entry["songs"], [1252.0, 2490.5])
+        return dict(entry, songs=songs, aligned=True, updated_at=time.time())
+
+    service = _service(tmp_path, lambda video: _entry(method=splits.CHAPTERS), aligner)
+    service.request(LONG)
+    assert _spin(lambda: (service.entry(VID) or {}).get("aligned"))
+    assert calls == [VID]
+    assert [s["start"] for s in service.entry(VID)["songs"]] == [0, 1252000, 2490500]
+    service.flush()
+    on_disk = json.loads((folder / splits.FILENAME).read_text())["videos"][VID]
+    assert on_disk["aligned"] and on_disk["songs"][1]["start"] == 1252000   # reaches the phone
+
+
+def test_aligning_waiting_from_the_last_run_happens_but_not_twice(tmp_path, folder):
+    stored = {VID: _entry(method=splits.CHAPTERS),
+              "D4J_r1o6mZw": _entry(method=splits.CHAPTERS, aligned=True),
+              "pG2aljzW-T8": _entry(method=splits.SILENCE),
+              "n10uf2p0vgs": _entry(method=splits.CHAPTERS, edited=True)}
+    splits.write_file(tmp_path / "splits.json", stored, "testbox")
+    calls = []
+    service = _service(tmp_path, lambda video: None,
+                       lambda vid, entry: (calls.append(vid), dict(entry, aligned=True))[1])
+    GLib.idle_add(service._pump)
+    assert _spin(lambda: bool(calls) and not service.working_on)
+    _spin(lambda: False, 0.3)
+    assert calls == [VID]                     # not the aligned, the silence-split or the edited one
+
+
+def test_an_aligning_that_fails_keeps_the_songs_and_is_not_retried_at_once(tmp_path, folder):
+    calls = []
+
+    def aligner(vid, entry):
+        calls.append(vid)
+        raise RuntimeError("the audio could not be downloaded")
+
+    service = _service(tmp_path, lambda video: _entry(method=splits.CHAPTERS), aligner)
+    service.request(LONG)
+    assert _spin(lambda: bool(calls) and not service.working_on)
+    service.request(LONG)
+    _spin(lambda: False, 0.3)
+    assert calls == [VID]
+    assert service.entry(VID)["status"] == splits.DONE and len(service.entry(VID)["songs"]) == 3
+
+
+def test_an_edit_made_while_aligning_is_kept(tmp_path, folder):
+    service = _service(tmp_path, lambda video: _entry(method=splits.CHAPTERS),
+                       lambda vid, entry: (service.update(vid, dict(entry, edited=True, method=splits.EDITED)),
+                                           dict(entry, songs=splits.snap_to_gaps(entry["songs"], [1250.0])[0],
+                                                aligned=True))[1])
+    service.request(LONG)
+    assert _spin(lambda: (service.entry(VID) or {}).get("edited"))
+    _spin(lambda: False, 0.3)
+    assert not service.entry(VID).get("aligned")
+    assert service.entry(VID)["songs"][1]["start"] == 3743000 // 3

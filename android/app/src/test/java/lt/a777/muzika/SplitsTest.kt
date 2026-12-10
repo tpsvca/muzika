@@ -260,6 +260,30 @@ class SplitsTest {
     }
 
     @Test
+    fun `a saved song follows its start when the desktop moves it onto the real gap`() {
+        // Measured on H05hKwh7sfY: chapter 357 s -> gap 351.5 s; chapter 1780 s -> gap 1786.4 s.
+        val vid = "H05hKwh7sfY"
+        fun entry(vararg starts: Long) = done(starts.mapIndexed { n, s ->
+            Song(start = s, end = if (n + 1 < starts.size) starts[n + 1] else 3_000_000L, title = "S$n", artist = "DV8")
+        }).copy(duration = 3000)
+        val before = entry(0, 357_000, 1_780_000, 2_752_000)
+        val after = entry(0, 351_500, 1_786_400, 2_752_000)
+        val saved = Splits.songsAsTracks(Splits.videoTrack(vid, before), before).subList(1, 3)
+        assertEquals(listOf("$vid#t=357", "$vid#t=1780"), saved.map { it.id })
+        val out = Splits.rewrite(saved, vid, after)!!
+        assertEquals(listOf("$vid#t=351", "$vid#t=1786"), out.map { it.id })
+        assertEquals(listOf("S1", "S2"), out.map { it.title })
+    }
+
+    @Test
+    fun `an aligned mark from the desktop survives the phone rewriting the file`() {
+        val json = """{"format":"muzika-splits","version":1,"videos":{"H05hKwh7sfY":{"status":"done",
+            "method":"chapters","aligned":true,"updated_at":5,"songs":[{"start":0,"end":1000,"title":"A","artist":"B"}]}}}"""
+        val again = Splits.encode(Splits.decode(json), "Pixel")
+        assertTrue(again, Regex("\"aligned\"\\s*:\\s*true").containsMatchIn(again))
+    }
+
+    @Test
     fun `single saved songs follow renames and joins without pulling in the rest`() {
         val vid = "t1LCPRwtycY"
         val entry = done(parts())

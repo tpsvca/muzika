@@ -211,6 +211,46 @@ def tidy_cuts(cuts: list[float], duration_s: float) -> list[float]:
     return kept
 
 
+# Chapter marks and album lengths are often a few seconds off the real change
+# of song (one mix had 13 of 25 starts 2-6 s out, so each song began with the
+# last bars of the one before). A real gap this close wins.
+ALIGN_WINDOW_S = 8.0
+_ALIGNABLE = (CHAPTERS, DESCRIPTION, ALBUM)
+
+
+def needs_aligning(entry: dict | None) -> bool:
+    """Songs found from marks (not from the audio) whose starts were never
+    checked against the gaps in the sound."""
+    return bool(entry) and entry.get("status") == DONE and entry.get("method") in _ALIGNABLE \
+        and not entry.get("edited") and not entry.get("aligned") and len(entry.get("songs") or []) > 1
+
+
+def snap_to_gaps(songs: list[dict], gaps_s: list[float],
+                 window_s: float = ALIGN_WINDOW_S) -> tuple[list[dict], int]:
+    """Every song start moved onto the nearest real gap within ``window_s``.
+
+    A start with no gap that close (songs that run into each other) stays.
+    Returns (songs, how many moved); a song never ends up shorter than
+    ``MIN_PART_S`` - the gap would rather be a quiet bar inside a song.
+    """
+    out = [dict(s) for s in songs]
+    moved = 0
+    for n in range(1, len(out)):
+        start = out[n]["start"]
+        near = [g for g in gaps_s if abs(g * 1000 - start) <= window_s * 1000]
+        if not near:
+            continue
+        new = int(round(min(near, key=lambda g: abs(g * 1000 - start)) * 1000))
+        if abs(new - start) < 500:
+            continue
+        if new - out[n - 1]["start"] < MIN_PART_S * 1000 or out[n]["end"] - new < MIN_PART_S * 1000:
+            continue
+        out[n]["start"] = new
+        out[n - 1]["end"] = new
+        moved += 1
+    return out, moved
+
+
 def from_cuts(cuts: list[float], duration_s: float, uploader: str) -> list[dict]:
     """Unnamed parts between cuts. Named later by an album or by Shazam."""
     bounds = [0.0] + tidy_cuts(cuts, duration_s) + [float(duration_s)]
@@ -508,7 +548,9 @@ def rewrite(tracks: list[dict], vid: str, entry: dict, whole: bool = True) -> li
                     put(dict(whole_track, title=whole_track["title"] or track.get("title", "")))
                 changed = True
                 continue
-            new = by_id.get(tid) or as_tracks[song_at(entry, seg[1])]
+            # By its middle, not its start: a start moved onto the real gap
+            # a few seconds later must not turn it into the song before.
+            new = by_id.get(tid) or as_tracks[song_at(entry, (seg[1] + seg[2]) // 2)]
             fresh = dict(track, **{k: new[k] for k in ("id", "title", "subtitle", "duration")})
             if fresh != track:
                 changed = True

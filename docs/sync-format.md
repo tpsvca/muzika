@@ -271,6 +271,13 @@ apps ship it in the same release (1.16.0).
 - `edited` is true once the user corrected the songs (rename, join with next,
   split here). Detection never overwrites an edited entry.
 - `gen` is bumped by "Find the songs again", which throws corrections away.
+- `aligned` (optional, written by the desktop) is true once song starts found
+  from chapters, a tracklist or album lengths were moved onto the real gaps in
+  the sound: each start goes to the nearest silence within 8 seconds, if there
+  is one. Chapter marks are often a few seconds off. The phone keeps the field
+  as it is, and it splits by chapters without aligning, so the desktop aligns
+  what the phone split. A saved song from a video is matched to the new songs
+  by its middle, so a start that moved a few seconds still finds its own song.
 
 Only videos of **10 minutes or more** are looked at (a song that long that gets
 cut by mistake is put back together with "Join with next").

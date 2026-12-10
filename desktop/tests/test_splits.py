@@ -286,3 +286,45 @@ def test_starting_over_wins_over_old_corrections_everywhere():
 def test_cutting_a_cut_song_again_counts_up():
     assert splits._next_part("Shadows") == "Shadows (2)"
     assert splits._next_part("Shadows (2)") == "Shadows (3)"
+
+
+def _songs(*starts, end=3000):
+    return [{"start": s * 1000, "end": (starts[n + 1] if n + 1 < len(starts) else end) * 1000,
+             "title": f"S{n}", "artist": "DV8", "named_by": "chapters"} for n, s in enumerate(starts)]
+
+
+def test_song_starts_snap_to_a_real_gap_close_by_and_only_then():
+    # Measured on H05hKwh7sfY: chapter 357 s, gap at 351.5 s; chapter 1780 s, gap 1786.4 s.
+    songs = _songs(0, 357, 1780, 2752)
+    out, moved = splits.snap_to_gaps(songs, [351.5, 1786.4, 2907.8, 1100.0])
+    assert [s["start"] for s in out] == [0, 351500, 1786400, 2752000]   # 2752: nearest gap 156 s away
+    assert [s["end"] for s in out] == [351500, 1786400, 2752000, 3000000]
+    assert moved == 2
+    assert songs[1]["start"] == 357000                                  # the input is left alone
+
+
+def test_a_gap_that_would_leave_a_song_too_short_is_not_taken():
+    out, moved = splits.snap_to_gaps(_songs(0, 45, 300), [38.0])
+    assert [s["start"] for s in out] == [0, 45000, 300000] and moved == 0
+
+
+def test_only_songs_found_from_marks_and_never_checked_need_aligning():
+    base = {"status": splits.DONE, "songs": _songs(0, 200)}
+    assert splits.needs_aligning(dict(base, method=splits.CHAPTERS))
+    assert splits.needs_aligning(dict(base, method=splits.ALBUM))
+    assert not splits.needs_aligning(dict(base, method=splits.CHAPTERS, aligned=True))
+    assert not splits.needs_aligning(dict(base, method=splits.CHAPTERS, edited=True))
+    assert not splits.needs_aligning(dict(base, method=splits.SILENCE))
+    assert not splits.needs_aligning(dict(base, method=splits.CHAPTERS, status=splits.NONE))
+
+
+def test_a_saved_song_follows_its_start_onto_the_gap_in_either_direction():
+    vid = "H05hKwh7sfY"
+    before = {"status": splits.DONE, "method": splits.CHAPTERS, "songs": _songs(0, 357, 1780, 2752),
+              "title": "Mix", "artist": "DV8", "duration": 3000}
+    after = dict(before, songs=splits.snap_to_gaps(before["songs"], [351.5, 1786.4])[0], aligned=True)
+    saved = [t for t in splits.songs_as_tracks(splits.video_track(vid, before), before)][1:3]
+    assert [t["id"] for t in saved] == [f"{vid}#t=357", f"{vid}#t=1780"]
+    new = splits.rewrite(saved, vid, after)
+    assert [t["id"] for t in new] == [f"{vid}#t=351", f"{vid}#t=1786"]
+    assert [t["title"] for t in new] == ["S1", "S2"]

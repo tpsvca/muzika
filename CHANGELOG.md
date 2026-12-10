@@ -1,3 +1,19 @@
+## 2026-12-10 — Songs in mixes start where they really start (v1.17.1)
+
+### Fixed
+- **What**: songs from mixes split by their chapter marks, a tracklist or album lengths are moved onto the real gap between songs. Each start goes to the nearest silence within 8 s, if there is one. Mixes already split are fixed once, in the background, when the desktop starts. Mixes the phone split by chapters are fixed when they reach the desktop.
+- **Why**: reported while listening ("some songs are cut not correctly"). The chapter marks of "Outlaw Country Southern Rock with a Touch of Hip Hop" (H05hKwh7sfY) were 2–6 s off for 13 of 25 song changes. Songs began with the last bars of the song before ("Chrome Hearts" +5 s, "Bourbon and Burnouts" +6.4 s), or lost their first seconds ("Dead Men Don't Dial" −5.5 s).
+- **What**: a song saved in a playlist or favourites is matched to the video's new songs by its middle, not its start, on desktop and Android. A start moved a few seconds later no longer turns a saved song into the song before it.
+- **Details**:
+  - Songs that run into each other, with no gap, keep their mark.
+  - A gap that would leave a song under 40 s is ignored.
+  - The new `aligned` field in `muzika-splits.json` is documented in docs/sync-format.md. The phone keeps it as it is.
+  - Shazam naming at startup still covers only freshly split videos, so parts it never recognised are not looked up again on every launch.
+
+### Tests
+- Desktop: 178 passed, with new tests for snapping, the aligning pass (after splitting, left over from the last run, failure, an edit made meanwhile) and saved songs following a start in either direction. Android: 131 passed, with a saved-song test using the measured H05hKwh7sfY starts and the `aligned` field surviving a phone rewrite.
+- Real run on a copy of the owner's library (throwaway HOME): 12 mixes aligned in 2 min. In H05hKwh7sfY 20 of 26 starts moved by 0.6–6.4 s; the other mixes moved 0–9 starts each, mostly by under 1.5 s. The "Southern Rock" playlist followed all 26 songs in order, and the sync file carries `aligned` for all 12.
+
 ## 2026-12-10 — Merge playlists found in search (v1.17.0)
 
 ### Added
