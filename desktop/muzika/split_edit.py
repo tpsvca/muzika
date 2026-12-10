@@ -11,6 +11,7 @@ from __future__ import annotations
 from gi.repository import Adw, Gst, Gtk
 
 from . import splits
+from .widgets import escape
 
 METHOD_LABEL = {
     splits.CHAPTERS: "from the video's chapters",
@@ -66,7 +67,7 @@ class SplitEditor(Adw.Dialog):
             getattr(box, f"set_margin_{side}")(18)
 
         group = Adw.PreferencesGroup()
-        group.set_title(entry.get("title") or "Long video")
+        group.set_title(escape(entry.get("title") or "Long video"))
         how = METHOD_LABEL.get(entry.get("method"), "")
         count = len(songs) if entry.get("status") == splits.DONE else 1
         group.set_description(
@@ -108,8 +109,8 @@ class SplitEditor(Adw.Dialog):
     def _song_row(self, n: int, song: dict, last: bool) -> Gtk.Widget:
         start, end = song["start"] // 1000, song["end"] // 1000
         row = Adw.EntryRow()
-        row.set_title(f"{n + 1} · {format_duration(start)} – {format_duration(end)}"
-                      f" · {song.get('artist') or ''}")
+        row.set_title(escape(f"{n + 1} · {format_duration(start)} – {format_duration(end)}"
+                      f" · {song.get('artist') or ''}"))
         row.set_text(song.get("title") or "")
         row.set_show_apply_button(True)
         row.connect("apply", lambda r, i=n: self._rename(i, r.get_text()))

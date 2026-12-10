@@ -54,6 +54,7 @@ class MuzikaWindow(Adw.ApplicationWindow):
         self.splits.connect("changed", lambda _s, vid: self._on_splits_changed(vid))
         self.splits.connect("working", lambda _s, vid: self._on_splits_working(vid))
         self._split_refresh_source = 0
+        self._finding_announced: set[str] = set()
         self._rewrite_lock = threading.Lock()
 
         self.set_title("Muzika")
@@ -356,7 +357,19 @@ class MuzikaWindow(Adw.ApplicationWindow):
             self.player.follow_other_device(announce=True)
 
     def toast(self, message: str) -> None:
-        self._toasts.add_toast(Adw.Toast.new(message))
+        # Plain text: a toast reads its title as markup, and a song or video
+        # title with an "&" in it ("Felonies & Melodies") left it blank.
+        toast = Adw.Toast.new(message)
+        toast.set_use_markup(False)
+        self._toasts.add_toast(toast)
+
+    def _toast_finding(self, track: dict) -> None:
+        """Say once per video that its songs are being looked for."""
+        video_id = splits_mod.parent_id(track)
+        if video_id in self._finding_announced:
+            return
+        self._finding_announced.add(video_id)
+        self.toast(f"Finding the songs in “{track.get('title', '')}”…")
 
     def open_item(self, item: dict) -> None:
         if item.get("kind") in (api_mod.SONG, api_mod.VIDEO):
@@ -424,7 +437,7 @@ class MuzikaWindow(Adw.ApplicationWindow):
             picked = tracks[start]
             if splits_mod.is_long(picked) and splits_mod.needs_detection(
                     self.splits.entry(picked["id"])):
-                self.toast(f"Finding the songs in “{picked.get('title', '')}”…")
+                self._toast_finding(picked)
         tracks, start = self.splits.expand(tracks, start)
         kept = [(n, t) for n, t in enumerate(tracks) if t.get("id")]
         playable = [t for _, t in kept]
@@ -665,7 +678,7 @@ class MuzikaWindow(Adw.ApplicationWindow):
     def _on_splits_working(self, video_id: str) -> None:
         current = self.player.current
         if video_id and current and splits_mod.parent_id(current) == video_id:
-            self.toast(f"Finding the songs in “{current.get('title', '')}”…")
+            self._toast_finding(current)
 
     def _on_splits_changed(self, video_id: str) -> None:
         entry = self.splits.entry(video_id)

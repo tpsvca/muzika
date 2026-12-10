@@ -43,7 +43,9 @@ class SettingsDialog(Adw.PreferencesDialog):
     # -------------------------------------------------------------- helpers
 
     def _toast(self, message: str) -> None:
-        self.add_toast(Adw.Toast.new(message))
+        toast = Adw.Toast.new(message)
+        toast.set_use_markup(False)     # folder names may hold "&" or "<"
+        self.add_toast(toast)
 
     @staticmethod
     def _button(label: str, callback, css: str | None = None) -> Gtk.Button:

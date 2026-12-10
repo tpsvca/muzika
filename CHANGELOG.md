@@ -1,3 +1,11 @@
+## 2026-12-10 — Blank notifications on the desktop (v1.16.1)
+
+### Fixed
+- **What**: desktop notifications ("toasts") with an "&" in a title showed up empty, just a close button over the play button. Example: "26 songs in “…DV8's Felonies & Melodies…”". Notifications are now plain text. This also fixed older ones such as "Removed “Rock & Roll”", and folder names in Settings.
+- **Why**: reported with a screenshot. Libadwaita reads a toast's title as markup, and a bare "&" made it reject the whole text ("Entity did not end with a semicolon" in the journal).
+- **What**: "Finding the songs in …" is said once per video. Before, it could appear four times in 14 seconds, once for each play and each start of detection. The edit dialog also escapes video and artist names.
+- **Android**: unchanged; its messages were never markup.
+
 ## 2026-12-10 — Songs inside long videos, and Spotify playlist import (v1.16.0)
 
 ### Added
