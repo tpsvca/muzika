@@ -12,6 +12,7 @@ the line.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from pathlib import Path
 
@@ -23,6 +24,9 @@ log = logging.getLogger(__name__)
 
 LOCAL_FILE = db_mod.DATA_DIR / "splits.json"
 NAMING_PAUSE_S = 30 * 60
+QUICK_WORKERS = 4
+STARTUP_DELAY_S = 30
+_REAL = object()
 
 
 class SplitService(GObject.Object):
@@ -34,12 +38,24 @@ class SplitService(GObject.Object):
     }
 
     def __init__(self, local_file: Path | None = None, detector=None, namer=None,
-                 aligner=None) -> None:
+                 aligner=None, quick=_REAL, matcher=_REAL) -> None:
         super().__init__()
         self._file = local_file or LOCAL_FILE
         self._detect = detector or (lambda video: split_detect.detect(video, use_shazam=False))
         self._name = namer or split_detect.name_entry
         self._align = aligner or split_detect.align_entry
+        # The quick look (metadata only, ~2 s): several at once, ahead of the
+        # slow queue, so a list of chaptered mixes splits within seconds.
+        # None skips it.
+        self._quick = split_detect.detect_quick if quick is _REAL else quick
+        self._looking: dict[str, bool] = {}       # video -> asked for by use (not a search)
+        self._looked: set[str] = set()            # looked at quickly, needs the sound
+        self._look_slots = threading.Semaphore(QUICK_WORKERS)
+        # Songs looked up on YouTube Music on their own. None skips it.
+        self._match = split_detect.match_entry if matcher is _REAL else matcher
+        self._matching: list[str] = []
+        self._match_failed: set[str] = set()
+        self.startup_delay_s = STARTUP_DELAY_S
         # Videos split by their chapters or album lengths, waiting to have
         # their song starts moved onto the real gaps. Before naming, after
         # splitting; one that cannot be downloaded is tried again next start.
@@ -51,8 +67,13 @@ class SplitService(GObject.Object):
         self._naming: list[str] = []
         self._naming_paused_until = 0.0
         self._entries: dict[str, dict] = splits.read_file(self._file)
-        for video_id in list(self._entries):
-            self._follow_up(video_id, naming=False)
+        repaired = False
+        for video_id, entry in list(self._entries.items()):
+            fixed = splits.repair_positions(entry)
+            if fixed is not None:
+                # Newer than the copy elsewhere, so the fix travels too.
+                self._entries[video_id] = dict(fixed, updated_at=time.time())
+                repaired = True
         self._queue: list[dict] = []
         self._running: str | None = None
         self._export_source = 0
@@ -60,6 +81,8 @@ class SplitService(GObject.Object):
         self._monitor = None
         self._own_fingerprint: tuple[int, int] | None = None
         self.enabled = True
+        if repaired:
+            self._save()
 
     # ------------------------------------------------------------- reading
 
@@ -75,7 +98,8 @@ class SplitService(GObject.Object):
         return self._running
 
     def pending(self, video_id: str) -> bool:
-        return video_id == self._running or any(v["id"] == video_id for v in self._queue)
+        return video_id == self._running or video_id in self._looking \
+            or any(v["id"] == video_id for v in self._queue)
 
     def expand(self, tracks: list[dict], start: int | None = None) -> tuple[list[dict], int | None]:
         """Long videos replaced by their songs; unknown ones queued for a look.
@@ -88,10 +112,29 @@ class SplitService(GObject.Object):
         for n, track in enumerate(tracks):
             if n == start:
                 new_start = len(out)
-            if splits.is_long(track) and splits.needs_detection(self._entries.get(track["id"])):
-                self.request(track, urgent=n == start)
+            if splits.is_long(track):
+                if splits.needs_detection(self._entries.get(track["id"])):
+                    self.request(track, urgent=n == start)
+                else:
+                    # In use: worth lining up and looking up its songs alone.
+                    self._follow_up(track["id"], naming=False)
             out.extend(splits.expand([track], self._entries))
-        return out, new_start
+        if self._aligning or self._matching:
+            GLib.idle_add(self._pump)
+        return splits.prefer_standalone(out, self._entries), new_start
+
+    def peek(self, tracks: list[dict]) -> None:
+        """Search results: a quick look at the long videos, nothing more.
+
+        Chapters, tracklists and album lengths answer in about two seconds,
+        so playing, saving or merging one afterwards finds its songs at once.
+        Downloading for silence waits until the video is actually used.
+        """
+        for track in tracks:
+            if self.enabled and splits.is_long(track) and self._quick is not None \
+                    and splits.needs_detection(self._entries.get(track["id"])) \
+                    and track["id"] not in self._looking and track["id"] not in self._looked:
+                self._look(track, used=False, urgent=False)
 
     # ------------------------------------------------------------ requests
 
@@ -100,6 +143,12 @@ class SplitService(GObject.Object):
             return
         vid = track["id"]
         if not splits.needs_detection(self._entries.get(vid)) or vid == self._running:
+            return
+        if self._quick is not None and vid not in self._looked:
+            if vid in self._looking:
+                self._looking[vid] = True            # a search's look, now wanted
+            else:
+                self._look(track, used=True, urgent=urgent)
             return
         existing = next((v for v in self._queue if v["id"] == vid), None)
         if existing is not None:
@@ -114,15 +163,56 @@ class SplitService(GObject.Object):
             self._queue.append(video)
         GLib.idle_add(self._pump)
 
+    def _look(self, track: dict, used: bool, urgent: bool) -> None:
+        vid = track["id"]
+        self._looking[vid] = used
+        video = {k: track.get(k) for k in ("id", "title", "subtitle", "thumb", "duration")}
+
+        def work():
+            with self._look_slots:
+                return self._quick(video)
+
+        def done(entry):
+            wanted = self._looking.pop(vid, False)
+            self._looked.add(vid)
+            if entry is not None and splits.needs_detection(self._entries.get(vid)):
+                self._store_entry(vid, entry)
+                if wanted:
+                    self._follow_up(vid, naming=False)
+                    GLib.idle_add(self._pump)
+            elif wanted:
+                self.request(track, urgent=urgent)        # only the sound can tell
+
+        def failed(exc):
+            wanted = self._looking.pop(vid, False)
+            self._looked.add(vid)
+            log.info("quick look at %s failed: %s", vid, exc)
+            if wanted:
+                self.request(track, urgent=urgent)
+
+        tasks.run_async(work, done, failed)
+
     def scan(self, store) -> None:
         """Queue every long video already saved or recently played."""
         def work():
-            return store.long_tracks(splits.LONG_S)
+            return store.long_tracks(splits.LONG_S), store.videos_in_use()
 
-        def done(tracks):
+        def done(result):
+            tracks, in_use = result
             for track in tracks:
                 self.request(track)
-            GLib.idle_add(self._pump)       # aligning waiting from the last run
+            # Lining up and looking up songs left over from the last run -
+            # only for videos in use, not every one a search glanced at - and
+            # not in the first half minute: it downloads whole mixes, and the
+            # song pressed play on at launch comes first.
+            def later():
+                for video_id in list(self._entries):
+                    if video_id in in_use:
+                        self._follow_up(video_id, naming=False)
+                self._pump()
+                return False
+            GLib.timeout_add_seconds(self.startup_delay_s, later)
+            GLib.idle_add(self._pump)
 
         tasks.run_async(work, done, lambda exc: log.debug("scan failed: %s", exc))
 
@@ -134,6 +224,8 @@ class SplitService(GObject.Object):
                 self._align_next()
             elif self._naming and time.time() >= self._naming_paused_until:
                 self._name_next()
+            elif self._matching:
+                self._match_next()
             return False
         video = self._queue.pop(0)
         if not splits.needs_detection(self._entries.get(video["id"])):
@@ -169,11 +261,15 @@ class SplitService(GObject.Object):
         once are not asked about again at every start.
         """
         entry = self._entries.get(video_id)
-        if splits.needs_aligning(entry):
-            if video_id not in self._aligning and video_id not in self._align_failed:
+        if splits.needs_aligning(entry) and video_id not in self._align_failed:
+            if video_id not in self._aligning:
                 self._aligning.append(video_id)
-        elif naming and split_detect.needs_naming(entry) and video_id not in self._naming:
-            self._naming.append(video_id)
+        elif naming and split_detect.needs_naming(entry):
+            if video_id not in self._naming:
+                self._naming.append(video_id)
+        elif self._match is not None and splits.needs_matching(entry) \
+                and video_id not in self._match_failed and video_id not in self._matching:
+            self._matching.append(video_id)
 
     @staticmethod
     def _starts(entry: dict | None) -> list[int]:
@@ -211,6 +307,33 @@ class SplitService(GObject.Object):
 
         tasks.run_async(lambda: self._align(video_id, dict(entry)), done, failed)
 
+    def _match_next(self) -> None:
+        video_id = self._matching.pop(0)
+        entry = self._entries.get(video_id)
+        if not splits.needs_matching(entry):
+            GLib.idle_add(self._pump)
+            return
+        self._running = video_id
+        given = [(s["start"], splits.match_for(s)) for s in entry["songs"]]
+
+        def done(matched):
+            self._running = None
+            current = self._entries.get(video_id)
+            # Only onto the very songs, under the very names, it was given.
+            if matched is not None and current is not None \
+                    and [(s["start"], splits.match_for(s)) for s in current.get("songs") or []] == given:
+                self._store_entry(video_id, dict(matched, edited=current.get("edited", False),
+                                                 method=current.get("method")))
+            GLib.idle_add(self._pump)
+
+        def failed(exc):
+            self._running = None
+            self._match_failed.add(video_id)
+            log.info("could not look up the songs of %s: %s", video_id, exc)
+            GLib.timeout_add_seconds(5, self._pump)
+
+        tasks.run_async(lambda: self._match(dict(entry)), done, failed)
+
     def _name_next(self) -> None:
         video_id = self._naming.pop(0)
         entry = self._entries.get(video_id)
@@ -228,6 +351,7 @@ class SplitService(GObject.Object):
                     and [s["start"] for s in current.get("songs") or []] \
                     == [s["start"] for s in named["songs"]]:
                 self._store_entry(video_id, named)
+            self._follow_up(video_id, naming=False)      # then the songs alone
             GLib.idle_add(self._pump)
 
         def failed(exc):

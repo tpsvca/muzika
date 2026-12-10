@@ -53,6 +53,7 @@ class MuzikaWindow(Adw.ApplicationWindow):
         self.splits = SplitService()
         self.splits.connect("changed", lambda _s, vid: self._on_splits_changed(vid))
         self.splits.connect("working", lambda _s, vid: self._on_splits_working(vid))
+        self.player.expand_tracks = lambda tracks: self.splits.expand(tracks)[0]
         self._split_refresh_source = 0
         self._finding_announced: set[str] = set()
         self._rewrite_lock = threading.Lock()
@@ -487,6 +488,13 @@ class MuzikaWindow(Adw.ApplicationWindow):
         if shuffle:
             self.toast(f"Shuffling {len(playable)} songs")
 
+    def _play_next(self, track: dict) -> None:
+        # A long video goes in as its songs, in order, right after this one.
+        songs = [t for t in self.splits.expand([track])[0] if t.get("id")]
+        for song in reversed(songs):
+            self.player.play_next(song)
+        self.toast("Playing next" if len(songs) < 2 else f"Playing {len(songs)} songs next")
+
     def enqueue(self, tracks: list[dict]) -> None:
         playable = [t for t in self.splits.expand(tracks)[0] if t.get("id")]
         if not playable:
@@ -676,8 +684,7 @@ class MuzikaWindow(Adw.ApplicationWindow):
             button.connect("clicked", lambda _b: (popover.popdown(), callback()))
             box.append(button)
 
-        entry("Play next", "media-skip-forward-symbolic",
-              lambda: (self.player.play_next(track), self.toast("Playing next")))
+        entry("Play next", "media-skip-forward-symbolic", lambda: self._play_next(track))
         entry("Add to queue", "list-add-symbolic", lambda: self.enqueue([track]))
         entry("Add to playlist…", "view-list-bullet-symbolic",
               lambda: self.add_to_playlist([track]))
@@ -750,13 +757,13 @@ class MuzikaWindow(Adw.ApplicationWindow):
             with self._rewrite_lock, store.bulk():
                 for video_id, entry in entries.items():
                     for playlist_id in store.playlists_with_video(video_id):
-                        new = splits_mod.rewrite(store.playlist_tracks(playlist_id), video_id, entry)
+                        new = _rewritten(store.playlist_tracks(playlist_id), video_id, entry)
                         if new is not None:
                             store.replace_playlist_tracks(playlist_id, new)
                             changed = True
                     favourites = store.favourites_with_video(video_id)
                     if favourites:
-                        new = splits_mod.rewrite(favourites, video_id, entry)
+                        new = _rewritten(favourites, video_id, entry)
                         if new is not None:
                             store.replace_favourites([f["id"] for f in favourites], new,
                                                      max(f["added_at"] for f in favourites))
@@ -997,3 +1004,12 @@ def _safe(fetch, item):
     except Exception as exc:  # noqa: BLE001 - one unreadable list must not sink the rest
         log.warning("could not read %s: %s", item.get("id"), exc)
         return None
+
+
+def _rewritten(tracks: list[dict], video_id: str, entry: dict) -> list[dict] | None:
+    """A saved list brought in line with a video's songs, and its songs
+    swapped for the songs on their own where found. None when unchanged."""
+    new = splits_mod.rewrite(tracks, video_id, entry) or tracks
+    new = splits_mod.prefer_standalone(new, {video_id: entry})
+    return None if [t.get("id") for t in new] == [t.get("id") for t in tracks] \
+        and new == tracks else new

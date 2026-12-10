@@ -191,6 +191,9 @@ fun PlaylistPicker(
             val added = withContext(Dispatchers.IO) {
                 Store.addManyToPlaylist(id, saving).also { Sync.push() }
             }
+            // Long videos not looked inside yet are, now; once their songs
+            // are known the playlist is rewritten to them (rewriteSaved).
+            SplitStore.look(saving)
             val skipped = saving.size - added
             toast(
                 when {

@@ -6,7 +6,7 @@ from gi.repository import Adw, GLib, Gtk
 
 from . import api as api_mod
 from . import sources as source_mod
-from . import tasks
+from . import splits as splits_mod, tasks
 from .widgets import (LoadingView, Shelf, SongRow, Thumb, Tile, error_view,
                       escape, format_duration)
 
@@ -491,6 +491,14 @@ class SearchPage(_MergeMixin, BasePage):
             self._latest.guard(generation, self._render),
             self._latest.guard(generation, lambda exc: self.show_error(str(exc), self.run_search)))
 
+    def _warm_up(self, songs: list[dict]) -> None:
+        """Right after a search: long videos among the results get a quick
+        look for their songs (metadata only, about 2 s, nothing downloaded),
+        and the top songs' streams are looked up, so playing, saving or
+        merging one is instant."""
+        self.ctx.splits.peek(songs)
+        _prepare_streams(self.ctx, [s for s in songs if not splits_mod.is_long(s)])
+
     def _render(self, payload: dict) -> None:
         results = payload.get("youtube") or []
         extra = payload.get("sources") or {}
@@ -503,6 +511,7 @@ class SearchPage(_MergeMixin, BasePage):
             return
 
         songs = [r for r in results if r["kind"] in (api_mod.SONG, api_mod.VIDEO)]
+        self._warm_up(songs)
         others = [r for r in results if r["kind"] not in (api_mod.SONG, api_mod.VIDEO)]
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
@@ -588,6 +597,13 @@ class SearchPage(_MergeMixin, BasePage):
         self.show_content(self.scrolled(box))
 
 
+def _prepare_streams(ctx, tracks: list[dict], count: int = 3) -> None:
+    """Look up the stream addresses of the songs most likely played next, so
+    a click starts the sound at once instead of after a 1.5 s lookup."""
+    for track in [t for t in tracks if t.get("id")][:count]:
+        tasks.run_async(lambda tr=track: ctx.api.prefetch(tr), None, lambda _e: None)
+
+
 class DetailPage(BasePage):
     """A playlist, album or artist: artwork, Play/Shuffle, then the tracks."""
 
@@ -630,6 +646,7 @@ class DetailPage(BasePage):
         # Long videos appear as their songs, so Play and Shuffle work song by
         # song across the whole page.
         tracks = self.ctx.splits.expand(detail.get("tracks") or [])[0]
+        _prepare_streams(self.ctx, tracks, 1)
 
         outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         outer.set_margin_top(12)

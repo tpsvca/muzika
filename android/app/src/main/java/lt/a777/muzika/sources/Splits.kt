@@ -98,6 +98,20 @@ object Splits {
         val split: Boolean get() = status == DONE && songs.size > 1
     }
 
+    /**
+     * The same song found on its own on YouTube Music, as the desktop records
+     * it per song (`"match"` in the file; docs/sync-format.md). [forKey] is the
+     * `title|artist` it was looked up for, so a rename makes it stale.
+     */
+    data class Match(
+        val id: String?,
+        val title: String,
+        val artist: String,
+        val duration: Int,
+        val thumb: String?,
+        val forKey: String,
+    )
+
     /** Where a song sits in its video: (video id, start ms, end ms). */
     data class Segment(val videoId: String, val startMs: Long, val endMs: Long) {
         val lengthMs: Long get() = endMs - startMs
@@ -151,8 +165,9 @@ object Splits {
 
     // --------------------------------------------------------- reading names
 
+    /** Track numbers in front of a title: "1) ", "01. ", "#3 ", and a record's "A1 – ". */
     private val NUMBERING = Regex(
-        "^\\s*(?:\\d{1,3}\\s*[).:\\-–—]\\s+|\\d{1,3}[).]\\s*|[#№]\\s*\\d{1,3}\\s*[).:\\-–—]?\\s*)")
+        "^\\s*(?:[A-H]?\\d{1,3}\\s*[).:\\-–—]\\s+|\\d{1,3}[).]\\s*|[#№]\\s*\\d{1,3}\\s*[).:\\-–—]?\\s*)")
     private val DASHES = Regex("^\\s*[-–—|:•·]+\\s*|\\s*[-–—|:•·]+\\s*$")
     private const val STAMP = "(?:\\d{1,2}:)?\\d{1,2}:\\d{2}"
     private val LINE = Regex(
@@ -342,14 +357,102 @@ object Splits {
         }
     }
 
-    /** Every long video whose songs are known, replaced by those songs. */
-    fun expand(tracks: List<Track>, entries: Map<String, Entry>): List<Track> {
+    /**
+     * Every long video whose songs are known, replaced by those songs - and
+     * each song that exists on its own on YouTube Music by that standalone
+     * track ([preferStandalone]).
+     */
+    fun expand(tracks: List<Track>, entries: Map<String, Entry>): List<Track> =
+        preferStandalone(expandSegments(tracks, entries), entries)
+
+    /** [expand] without the standalone swap: the songs as stretches of their video. */
+    fun expandSegments(tracks: List<Track>, entries: Map<String, Entry>): List<Track> {
         val out = ArrayList<Track>(tracks.size)
         for (track in tracks) {
             val entry = if (isLong(track)) entries[track.id] else null
             if (entry != null && entry.split) out.addAll(songsAsTracks(track, entry)) else out.add(track)
         }
         return out
+    }
+
+    // ------------------------------------------------------ standalone songs
+
+    /** "Title|Artist" - what a [Match] has to have been looked up for to still count. */
+    fun matchKey(song: Song): String = "${song.title}|${song.artist}"
+
+    /** The song's standalone match as recorded, valid or not; null when there is none. */
+    fun matchOf(song: Song): Match? {
+        val extra = song.extra ?: return null
+        val json = runCatching { JSONObject(extra) }.getOrNull()?.optJSONObject("match") ?: return null
+        return Match(
+            id = json.nullableString("id")?.ifEmpty { null },
+            title = json.nullableString("title") ?: "",
+            artist = json.nullableString("artist") ?: "",
+            duration = json.optDouble("duration", 0.0).let { if (it.isNaN()) 0 else it.toInt() },
+            thumb = json.nullableString("thumb")?.ifEmpty { null },
+            forKey = json.nullableString("for") ?: "",
+        )
+    }
+
+    /**
+     * The match that may stand in for [song]: one with an id, looked up for
+     * the song's current name. A rename makes the old one stale until the
+     * desktop looks again; `{"id": null}` means it looked and found nothing.
+     */
+    fun validMatch(song: Song): Match? =
+        matchOf(song)?.takeIf { it.id != null && it.forKey == matchKey(song) }
+
+    /** The ordinary YouTube track a valid match plays as. */
+    fun standaloneTrack(song: Song, match: Match, segment: Track? = null): Track = Track(
+        id = match.id!!,
+        title = match.title.ifEmpty { song.title },
+        artist = match.artist.ifEmpty { song.artist },
+        duration = if (match.duration > 0) match.duration else segment?.duration ?: 0,
+        thumb = match.thumb ?: song.thumb?.ifEmpty { null } ?: segment?.thumb,
+        source = Sources.YOUTUBE,
+    )
+
+    /** The song a segment track stands for in its video's entry, by its id. */
+    fun songFor(track: Track, entry: Entry): Song? {
+        val segment = segmentOf(track) ?: return null
+        return entry.songs.firstOrNull { songId(segment.videoId, it.start) == track.id }
+    }
+
+    /** The standalone track a segment can be replaced by, or null when it has none. */
+    fun standaloneFor(track: Track, entries: Map<String, Entry>): Track? {
+        val segment = segmentOf(track) ?: return null
+        val entry = entries[segment.videoId]?.takeIf { it.split } ?: return null
+        val song = songFor(track, entry) ?: return null
+        val match = validMatch(song) ?: return null
+        return standaloneTrack(song, match, track)
+    }
+
+    /**
+     * Each song inside a mix that exists on its own replaced by that ordinary
+     * track, in place - the desktop's `splits.prefer_standalone`. A proper
+     * studio track beats a stretch of somebody's upload: its own cover, the
+     * album, the right volume, and a stream that starts at its first second.
+     *
+     * One for one, so an index into [tracks] still points at the same song.
+     * When the standalone id is already in the list (saved on its own, or a
+     * second mix holds the same song), the segment is kept instead: a list
+     * never holds one track twice. Ids in [keep] stay as they are - the song
+     * playing now plays on from its mix.
+     */
+    fun preferStandalone(tracks: List<Track>, entries: Map<String, Entry>,
+                         keep: Set<String> = emptySet()): List<Track> {
+        if (entries.isEmpty() || tracks.none { segmentOf(it) != null }) return tracks
+        val present = tracks.mapTo(HashSet()) { it.id }
+        var changed = false
+        val out = tracks.map { track ->
+            if (track.id in keep) return@map track
+            val alone = standaloneFor(track, entries) ?: return@map track
+            if (alone.id in present) return@map track
+            present.add(alone.id)
+            changed = true
+            alone
+        }
+        return if (changed) out else tracks
     }
 
     /** Index of the song playing at a position in the whole video. */
@@ -522,9 +625,14 @@ object Splits {
      * - Once the video turns out to be one song after all, its songs become
      *   the whole video again.
      *
+     * - A song with a valid standalone match becomes that track, unless the
+     *   list holds it already ([preferStandalone]); [standalone] false leaves
+     *   that to the caller (the player, which must not swap the song playing).
+     *
      * Returns null when nothing changes.
      */
-    fun rewrite(tracks: List<Track>, vid: String, entry: Entry, whole: Boolean = true): List<Track>? {
+    fun rewrite(tracks: List<Track>, vid: String, entry: Entry, whole: Boolean = true,
+                standalone: Boolean = true): List<Track>? {
         val ok = entry.split
         val wholeTrack = videoTrack(vid, entry)
         val asTracks = if (ok) songsAsTracks(wholeTrack, entry) else emptyList()
@@ -560,6 +668,9 @@ object Splits {
                 out.add(track)
             }
         }
-        return if (changed) out else null
+        // A song that exists on its own goes in as that track (same place).
+        val final = if (standalone && ok) preferStandalone(out, mapOf(vid to entry)) else out
+        if (final !== out) changed = true
+        return if (changed) final else null
     }
 }

@@ -1,3 +1,29 @@
+## 2026-12-10 — Next songs ready on disk, songs from mixes as the real tracks (v1.18.0)
+
+### Added
+- **What**: while a song plays, the next 3 songs in play order are downloaded in the background, on the desktop and on Android. Shuffle and repeat are followed. A skip or the end of a song then starts from disk, and a dropped connection no longer stops the music. A mix counts as one song, however many of its songs come next. Android fetches only the stretch of a long mix around the coming songs.
+- **Why**: requested: "at least three songs buffered ahead, so playlists never stop to load". Before, the next song began only after a 1.5 s stream lookup, and a seek far into a mix over the network took 10–31 s.
+- **Details**:
+  - Desktop: files in `~/.cache/muzika/audio`, 2 GB cap, oldest first, never one playing or coming up. A song not on disk yet is downloaded while it streams, and whichever is ready first plays. Split detection reads the same files, so a mix is downloaded once.
+  - Android: Media3 disk cache, 1 GB cap. Everything streamed is kept by video and format, not by URL, so it survives YouTube's expiring links. A song fully on disk plays with no network at all. YouTube's audio is asked for in 4 MB pieces, which come at full speed; one long request is held to about real time.
+  - Both: after a search, the first 3 songs have their streams looked up (Android also puts their first seconds on disk), and long videos among the results get a quick look for chapters and tracklists. Nothing is asked of the desktop until one is played or saved.
+- **What**: songs inside mixes that also exist as separate tracks on YouTube Music are swapped for those tracks. They have their own cover, the right volume and a clean start, and they work for radio and lyrics. The desktop looks each named song up (same title without version notes, same main artist, length within 12 s or 8 %) and records it as `match` in `muzika-splits.json` (docs/sync-format.md). Queues, playlists and favourites use the separate track unless the list already holds it. The song playing right now is never swapped. A rename makes the match stale until the desktop looks again.
+- **Why**: a stretch of somebody's upload is a worse copy of a song that is on YouTube Music on its own.
+- **What**: the phone looks inside up to 4 long videos at a time (it was 1, with a 1.5 s pause), so opening a list of mixes splits them within seconds. The startup sweep of the whole library stays at one at a time.
+- **What**: "Play next" on a long video puts its songs in, in order. Radio, autoplay, Spotify import and Merge also bring long videos in as their songs.
+
+### Fixed
+- **What**: chapters named after a record's side and place ("A1 – Mano Pasaka") no longer give every song the artist "A1". Entries already split that way are repaired once when the desktop starts, and the repair syncs to the phone.
+- **Why**: found while testing the separate-track lookup on the B. Gorbulskis record (5S2BHJ2FEXA). All 15 songs had artists "A1"…"B8", so none could be found.
+- **What**: the desktop no longer uses GStreamer's download mode, which held playback until it expected the whole file to arrive in time. A song took 6.8 s to start instead of 1.0 s, and a mix 13 s instead of 1 s.
+- **What**: `pyproject.toml` license is now an SPDX string (needs setuptools 77+). Older setuptools versions warned on every install, and the old format stops working on 2027-02-18.
+
+### Tests
+- Desktop: 200 passed. Android: 151 passed.
+- Real desktop player (fake audio output, throwaway HOME), DV8 songs plus one song 14:42 into the 86 MB H05hKwh7sfY mix: song 1 streamed in 2.2 s, and the next 3 were on disk within 12 s (about 3 MB each, 2–4 s per download). Songs 2–5 all played from disk. The mix downloaded in 6.8 s, and its song started at the right spot (882 s).
+- Android emulator (api36, debug build), 4-song queue: song 1 sound after 1.8 s (stream lookup 1.5 s). The next 3 were downloaded in full in 2.3–4.9 s each, and each skip had sound after 34–61 ms.
+- Separate-track lookup on 5 of the owner's mixes (read-only): Rock 'n' Rebels 19 of 20 found, DV8 Outlaw 21 of 26, no false matches. A guitar lesson's chapters and an album named "I"…"VI" matched nothing, as they should.
+
 ## 2026-12-10 — Songs in mixes start where they really start (v1.17.1)
 
 ### Fixed

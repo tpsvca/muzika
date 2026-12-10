@@ -34,6 +34,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import lt.a777.muzika.data.SplitStore
 import lt.a777.muzika.data.Store
 import lt.a777.muzika.data.Sync
 import lt.a777.muzika.sources.SpotifyImport
@@ -225,7 +226,8 @@ object SpotifyImporter {
      */
     fun save(onSaved: (Store.Playlist, added: Int, existed: Boolean) -> Unit) {
         val chosen = name.trim().ifEmpty { source?.name ?: "Spotify playlist" }
-        val tracks = SpotifyImport.tracksOf(results, includeLoose)
+        // Saved as every other list is: a long video as its songs.
+        val tracks = SplitStore.expand(SpotifyImport.tracksOf(results, includeLoose))
         phase = Phase.SAVING
         job = scope.launch {
             try {
@@ -233,6 +235,7 @@ object SpotifyImporter {
                     val existing = sameName(chosen)
                     val id = existing?.id ?: Store.createPlaylist(chosen)
                     val added = Store.addManyToPlaylist(id, tracks)
+                    SplitStore.look(tracks)
                     // Out to muzika-library.json, so the desktop gets it too.
                     runCatching { Sync.push() }
                     Triple(Store.playlists().first { it.id == id }, added, existing != null)

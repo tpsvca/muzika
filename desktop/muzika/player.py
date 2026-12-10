@@ -11,7 +11,7 @@ import gi
 gi.require_version("Gst", "1.0")
 from gi.repository import GLib, GObject, Gst  # noqa: E402
 
-from . import radio as radio_mod, session, splits, tasks  # noqa: E402
+from . import audio_cache, radio as radio_mod, session, splits, tasks  # noqa: E402
 
 log = logging.getLogger(__name__)
 
@@ -39,10 +39,18 @@ class Player(GObject.Object):
         "notice": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
 
-    def __init__(self, api, store) -> None:
+    def __init__(self, api, store, cache=None) -> None:
         super().__init__()
         self._api = api
         self._store = store
+        # The audio cache (audio_cache.AudioCache) keeping the next songs on
+        # disk; None plays straight from the network.
+        self._cache = cache
+        # Long videos turned into their songs (set by the window): radio and
+        # autoplay put tracks in the queue without going through it otherwise.
+        self.expand_tracks = lambda tracks: tracks
+        # Shuffle, reorder, add or remove: what comes next changed.
+        self.connect("queue-changed", lambda *_: self._keep_ahead())
 
         Gst.init(None)
         self._bin = Gst.ElementFactory.make("playbin3", "muzika-player")
@@ -53,8 +61,12 @@ class Player(GObject.Object):
 
         # Audio only. Left to its own devices playbin3 will set up a video
         # chain and can open its own output window; we never want that.
-        # GstPlayFlags: AUDIO|SOFT_VOLUME|DOWNLOAD|BUFFERING
-        self._bin.set_property("flags", 0x002 | 0x010 | 0x080 | 0x100)
+        # GstPlayFlags: AUDIO|SOFT_VOLUME|BUFFERING. Not DOWNLOAD: in that
+        # mode playback waits until GStreamer expects the whole file to
+        # arrive in time - a song took 6.8 s to start instead of 1.0 s, a mix
+        # 13 s instead of 1 s (measured 2026-12-10). Songs are kept on disk
+        # by the audio cache instead.
+        self._bin.set_property("flags", 0x002 | 0x010 | 0x100)
         fakesink = Gst.ElementFactory.make("fakesink", None)
         if fakesink is not None:
             fakesink.set_property("sync", False)
@@ -288,9 +300,16 @@ class Player(GObject.Object):
         new_queue: list[dict] = []
         mapping: dict[int, list[int]] = {}
         placed: dict[str, int] = {}
+        playing = self._order[self._cursor] if 0 <= self._cursor < len(self._order) else -1
+        taken = {t.get("id") for t in self._queue}
         for index, item in enumerate(self._queue):
             if item.get("id") == video_id or splits.parent_id(item) == video_id:
                 replaced = splits.rewrite([item], video_id, entry) or [item]
+                if index != playing:
+                    # The songs on their own, where found - except what is
+                    # playing from the mix's stream this moment.
+                    replaced = splits.prefer_standalone(replaced, {video_id: entry}, taken)
+                    taken.update(t["id"] for t in replaced)
                 picks = []
                 for track in replaced:
                     if track["id"] not in placed:
@@ -499,12 +518,34 @@ class Player(GObject.Object):
     def _prefetch_next(self) -> None:
         """Resolve the following track while this one plays, so skipping and
         reaching the end are both instant instead of a yt-dlp round trip."""
+        self._keep_ahead()
         nxt = self._cursor + 1
         if not (0 <= nxt < len(self._order)):
             return
         track = self._queue[self._order[nxt]]
+        if self._cache is not None and self._cache.has(audio_cache.source_of(track)):
+            return
         tasks.run_async(lambda: self._api.prefetch(track), lambda _r: None,
                         lambda _e: None)
+
+    def _keep_ahead(self) -> None:
+        """The song playing (or shown) and the next AHEAD songs on disk.
+
+        Songs of one mix share its file, so they ask for it once.
+        """
+        if self._cache is None:
+            return
+        current = audio_cache.source_of(self.current)
+        # The song shown first: a restored session's song is on disk by the
+        # time play is pressed, and one playing from the network has a
+        # fallback when YouTube cuts the stream.
+        wanted: list[str] = [current] if current else []
+        for position in range(self._cursor + 1,
+                              min(len(self._order), self._cursor + 1 + audio_cache.AHEAD)):
+            source = audio_cache.source_of(self._queue[self._order[position]])
+            if source and source not in wanted:
+                wanted.append(source)
+        self._cache.want(wanted)
 
     def _load_current(self, start_ns: int = 0) -> None:
         track = self.current
@@ -531,6 +572,7 @@ class Player(GObject.Object):
         self._skip_pending = False
         self._resolve_token += 1
         token = self._resolve_token
+        self._race_download(track, token)
         self._bin.set_state(Gst.State.NULL)
         self._pipeline_parent = None
         self._seek_guard = None
@@ -539,6 +581,11 @@ class Player(GObject.Object):
         self._save_position()
 
         def resolve():
+            # Already on disk: no address to look up, no network to wait for.
+            if self._cache is not None:
+                hit = self._cache.path(audio_cache.source_of(track))
+                if hit is not None:
+                    return Gst.filename_to_uri(str(hit)), {}
             # The whole track goes through: non-YouTube sources carry the page
             # URL that yt-dlp needs, which a bare id cannot express.
             return self._api.stream(track)
@@ -597,6 +644,12 @@ class Player(GObject.Object):
                 or parent is None or parent != self._pipeline_parent):
             return False
         target = self._offset_ns(track) + self._resume_ns
+        if self._streaming_mix_on_disk():
+            ok, now = self._bin.query_position(Gst.Format.TIME)
+            if self._pending_seek_ns is not None or not ok or abs(now - target) > 1500 * Gst.MSECOND:
+                # A jump, and the mix is on disk by now: from the file that is
+                # instant, over the network a seek takes 10-30 s.
+                return False
         self._resume_ns = 0
         self._last_position_ns = max(0, target - self._offset_ns(track))
         self._intended_playing = True
@@ -619,6 +672,39 @@ class Player(GObject.Object):
         tasks.run_async(lambda: self._store.record_play(track))
         self._prefetch_next()
         return True
+
+    def _streaming_mix_on_disk(self) -> bool:
+        uri = self._bin.get_property("current-uri") or ""
+        return self._cache is not None and not uri.startswith("file:") \
+            and self._cache.has(self._pipeline_parent)
+
+    def _race_download(self, track: dict, token: int) -> None:
+        """A song not on disk yet: download it alongside streaming it, and
+        whichever is ready first plays.
+
+        Seeking far into a mix over the network took 10-31 s before the first
+        sound (measured); the whole mix downloads in 6-25 s, and then every
+        song of it starts at once. A single song (3-6 MB) usually streams
+        sooner - but YouTube refuses about one stream in three, and the file
+        is then the way back in.
+        """
+        source = audio_cache.source_of(track)
+        if self._cache is None or source is None or self._cache.has(source):
+            return
+
+        def done(_path):
+            if token != self._resolve_token:
+                return                      # moved on meanwhile
+            waiting = self._loading or self._pending_seek_ns is not None \
+                or self._bin.get_state(0)[1] != Gst.State.PLAYING
+            if waiting and self._intended_playing:
+                log.info("%s on disk before the stream got going: playing the file", source)
+                resume = self._resume_ns if self._loading else \
+                    max(0, (self._pending_seek_ns or 0) - self._offset_ns(self.current))
+                self._load_current(resume)
+
+        tasks.run_async(lambda: self._cache.fetch(source), done,
+                        lambda exc: log.info("could not download %s: %s", source, exc))
 
     def _check_song_end(self) -> None:
         """A song inside a video ends where the next one starts, which the
@@ -680,7 +766,7 @@ class Player(GObject.Object):
             return False
         if not radio_mod.is_search_source(self._source):
             return False
-        tracks = ready[1]
+        tracks = self.expand_tracks(list(ready[1]))
         # The song stays in the queue as the thing just played, so Previous
         # goes back to it; the rest of the search results make way.
         self._queue = [track] + list(tracks)
@@ -704,7 +790,7 @@ class Player(GObject.Object):
             return self._api.radio(video_id=video_id, limit=25)
 
         def done(tracks):
-            fresh = [t for t in tracks if t["id"] not in known]
+            fresh = [t for t in self.expand_tracks(list(tracks)) if t["id"] not in known]
             if not fresh:
                 self.stop()
                 return

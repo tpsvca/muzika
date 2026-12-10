@@ -36,10 +36,12 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import lt.a777.muzika.data.SplitStore
 import lt.a777.muzika.data.Track
+import lt.a777.muzika.player.AudioCache
 import lt.a777.muzika.player.MuzikaPlayer
 import lt.a777.muzika.sources.Innertube
 import lt.a777.muzika.sources.Merge
 import lt.a777.muzika.sources.Sources
+import lt.a777.muzika.sources.Splits
 
 private enum class Scope(val label: String, val filter: String?) {
     ALL("All", null),
@@ -142,12 +144,35 @@ private suspend fun gatherMerge(items: List<Innertube.Item>): Merged {
         }
     }
     val unreadable = items.filterIndexed { n, _ -> lists[n] == null }.map { it.title }
+    // Long videos nobody has looked inside yet are looked at now, four at a
+    // time, and waited for (a few seconds at most): a merge is saved, so it
+    // should hold the songs, not the hour-long videos. What the phone cannot
+    // split itself goes to the desktop and is put in line when it answers.
+    SplitStore.detectNow(lists.flatMap { it.orEmpty() })
     // A long video whose songs are known goes in as those songs - as saving
     // it anywhere does - before joining, so a song inside one list's mix and
     // the same song in another list are kept once, and the count said is the
     // count saved.
     val (tracks, dropped) = Merge.combine(lists.map { SplitStore.expand(it.orEmpty()) })
     return Merged(tracks, dropped, unreadable, Merge.suggestedName(items.map { it.title }))
+}
+
+/**
+ * Work done in the background the moment results are on screen, so whatever
+ * is tapped next plays at once:
+ *
+ * - long videos among the songs are looked inside (chapters, a tracklist in
+ *   the description) - quietly: the desktop is only asked about one once it
+ *   is played or saved;
+ * - the first three songs have their streams resolved and their first
+ *   seconds put on disk.
+ *
+ * A new search replaces both: what the last one started is dropped.
+ */
+private fun warmUp(found: Results) {
+    val songs = found.songs.values.flatten()
+    SplitStore.peek(songs)
+    AudioCache.warmStarts(songs.filter { !Splits.isLong(it) }.take(3))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -195,6 +220,7 @@ fun SearchScreen(nav: Nav) {
             }
             SearchState.results = found
             searching = false
+            warmUp(found)
             // Nothing found and the catalogue call failed is a dead network,
             // not an empty result - say so rather than showing a blank page.
             // This was declared and read but never actually set, so the

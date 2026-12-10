@@ -197,9 +197,26 @@ object Sources {
      */
     fun resolve(track: Track): String? {
         cached(cacheKey(track))?.let { return it }
-        val url = extract(track) ?: return null
-        streamCache[cacheKey(track)] = Cached(url, expiryOf(url))
-        return url
+        // One extraction per stream at a time: the player, the prefetcher and
+        // a search warming its first results can all ask for the same one at
+        // once, and the second asker then just takes the first one's answer.
+        synchronized(resolving.computeIfAbsent(cacheKey(track)) { Any() }) {
+            cached(cacheKey(track))?.let { return it }
+            val url = extract(track) ?: return null
+            streamCache[cacheKey(track)] = Cached(url, expiryOf(url))
+            return url
+        }
+    }
+
+    private val resolving = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    /**
+     * Drop a held URL that the server refused (403): YouTube sometimes
+     * revokes one well before its stated expiry, and the next [resolve] must
+     * then fetch a fresh one rather than hand the dead one back.
+     */
+    fun forget(track: Track) {
+        streamCache.remove(cacheKey(track))
     }
 
     /** A stream we already hold, or null - never goes to the network. */

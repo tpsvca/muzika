@@ -24,6 +24,9 @@ class MuzikaApp : Application() {
         // ever blocks on it.
         Innertube.warmUp()
         HandoffJob.schedule(this)
+        // The audio cache from the start, not only once a player exists: a
+        // search warms the first results' streams into it straight away.
+        runCatching { lt.a777.muzika.player.AudioCache.open(this) }
         // Songs inside long videos: the queue follows them like the saved
         // lists do, and the shared file is watched while the app is in front.
         SplitStore.onChanged = { videoId, entry -> MuzikaPlayer.applySplits(videoId, entry) }

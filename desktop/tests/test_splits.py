@@ -50,6 +50,23 @@ def test_numbering_and_dashes_are_taken_off_titles():
     assert splits.clean_title("01. Fire") == "Fire"
     assert splits.clean_title("Felonies and Melodies") == "Felonies and Melodies"
     assert splits.clean_title("99 Problems") == "99 Problems"
+    # A record's side and place: not the artist of "A1 – Mano Pasaka".
+    assert splits.clean_title("A1 – Mano Pasaka") == "Mano Pasaka"
+    assert splits.clean_title("B12. Aidas") == "Aidas"
+    assert splits.split_artist(splits.clean_title("A1 – Mano Pasaka"), "B. Gorbulskis") == \
+        ("Mano Pasaka", "B. Gorbulskis")
+    assert splits.clean_title("B52s - Rock Lobster") == "B52s - Rock Lobster"
+    assert splits.clean_title("U2 - One") == "U2 - One"
+
+
+def test_songs_named_after_record_positions_get_the_videos_artist_back():
+    entry = {"status": splits.DONE, "artist": "B. Gorbulskis", "songs": [
+        {"start": 0, "end": 1000, "title": "Mano Pasaka", "artist": "A1"},
+        {"start": 1000, "end": 2000, "title": "Aidas", "artist": "B7"}]}
+    fixed = splits.repair_positions(entry)
+    assert [s["artist"] for s in fixed["songs"]] == ["B. Gorbulskis", "B. Gorbulskis"]
+    assert splits.repair_positions(fixed) is None
+    assert splits.repair_positions(dict(entry, edited=True)) is None
 
 
 def test_description_tracklists_in_the_forms_seen_on_real_mixes():

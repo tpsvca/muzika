@@ -278,6 +278,16 @@ apps ship it in the same release (1.16.0).
   as it is, and it splits by chapters without aligning, so the desktop aligns
   what the phone split. A saved song from a video is matched to the new songs
   by its middle, so a start that moved a few seconds still finds its own song.
+- `match` per song (optional, written by the desktop) is the same song on its
+  own on YouTube Music: `{"id", "title", "artist", "duration", "thumb", "for"}`,
+  or `"id": null` when it looked and nothing fitted. It has to be the same
+  title (version notes like "Remastered" ignored), the same main artist, and a
+  length within 12 s or 8 % of the song in the mix. `for` is the
+  `"title|artist"` it was looked up for, so a rename makes it stale until the
+  desktop looks again. Both apps then use the stand-alone track instead of
+  the stretch of the mix, in queues and saved lists, unless that list already
+  holds it. The song playing right now is never swapped. Unnamed parts
+  ("Part 3") and repeats are never looked up. The phone keeps the field as it is.
 
 Only videos of **10 minutes or more** are looked at (a song that long that gets
 cut by mistake is put back together with "Join with next").

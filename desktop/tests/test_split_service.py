@@ -56,11 +56,23 @@ def folder(tmp_path, monkeypatch):
     return sync_dir
 
 
-def _service(tmp_path, detector, aligner=None):
-    # Never the real aligner: it downloads the audio.
+def _service(tmp_path, detector, aligner=None, quick=None, matcher=None):
+    # Never the real aligner, quick look or song lookup: they go online.
     return split_service.SplitService(
         local_file=tmp_path / "splits.json", detector=detector,
-        aligner=aligner or (lambda _vid, entry: dict(entry, aligned=True)))
+        aligner=aligner or (lambda _vid, entry: dict(entry, aligned=True)),
+        quick=quick, matcher=matcher)
+
+
+class _UseStore:
+    def __init__(self, in_use):
+        self._in_use = set(in_use)
+
+    def long_tracks(self, _seconds):
+        return []
+
+    def videos_in_use(self):
+        return self._in_use
 
 
 def test_a_long_video_is_looked_at_once_and_expands_into_its_songs(tmp_path, folder):
@@ -288,7 +300,8 @@ def test_aligning_waiting_from_the_last_run_happens_but_not_twice(tmp_path, fold
     calls = []
     service = _service(tmp_path, lambda video: None,
                        lambda vid, entry: (calls.append(vid), dict(entry, aligned=True))[1])
-    GLib.idle_add(service._pump)
+    service.startup_delay_s = 0
+    service.scan(_UseStore(stored))
     assert _spin(lambda: bool(calls) and not service.working_on)
     _spin(lambda: False, 0.3)
     assert calls == [VID]                     # not the aligned, the silence-split or the edited one
@@ -320,3 +333,89 @@ def test_an_edit_made_while_aligning_is_kept(tmp_path, folder):
     _spin(lambda: False, 0.3)
     assert not service.entry(VID).get("aligned")
     assert service.entry(VID)["songs"][1]["start"] == 3743000 // 3
+
+
+def test_a_quick_look_splits_a_chaptered_mix_without_the_slow_queue(tmp_path, folder):
+    slow = []
+    service = _service(tmp_path, lambda video: (slow.append(video["id"]), _entry())[1],
+                       quick=lambda video: _entry(method=splits.CHAPTERS))
+    service.request(LONG, urgent=True)
+    assert service.pending(VID)
+    assert _spin(lambda: service.entry(VID) is not None)
+    assert service.entry(VID)["method"] == splits.CHAPTERS and slow == []
+    assert _spin(lambda: service.entry(VID).get("aligned"))        # then lined up: it is in use
+
+
+def test_when_only_the_sound_can_tell_the_video_goes_to_the_slow_queue(tmp_path, folder):
+    slow = []
+    service = _service(tmp_path, lambda video: (slow.append(video["id"]), _entry(method=splits.SILENCE))[1],
+                       quick=lambda video: None)
+    service.request(LONG)
+    assert _spin(lambda: slow == [VID] and service.entry(VID) is not None)
+
+
+def test_quick_looks_run_side_by_side(tmp_path, folder):
+    import threading
+    running, most = [0], [0]
+    lock = threading.Lock()
+
+    def quick(video):
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        time.sleep(0.3)
+        with lock:
+            running[0] -= 1
+        return _entry(method=splits.CHAPTERS)
+
+    service = _service(tmp_path, lambda video: None, quick=quick)
+    ids = ["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc", "ddddddddddd", "eeeeeeeeeee", "fffffffffff"]
+    started = time.time()
+    service.expand([dict(LONG, id=vid) for vid in ids])
+    assert _spin(lambda: all(service.entry(v) for v in ids), 5)
+    assert most[0] == split_service.QUICK_WORKERS and time.time() - started < 1.5
+
+
+def test_a_search_glance_splits_but_downloads_nothing_until_the_video_is_used(tmp_path, folder):
+    aligned = []
+    service = _service(tmp_path, lambda video: None,
+                       aligner=lambda vid, entry: (aligned.append(vid), dict(entry, aligned=True))[1],
+                       quick=lambda video: _entry(method=splits.CHAPTERS))
+    service.peek([LONG, {"id": "shortsong00", "duration": 200}])
+    assert _spin(lambda: service.entry(VID) is not None)
+    _spin(lambda: False, 0.3)
+    assert aligned == [] and service.entry("shortsong00") is None
+    tracks, _ = service.expand([LONG])                                # now played
+    assert len(tracks) == 3
+    assert _spin(lambda: aligned == [VID])
+
+
+def test_songs_are_looked_up_on_their_own_once_lined_up_and_then_used(tmp_path, folder):
+    def matcher(entry):
+        songs = [dict(s, match={"id": f"single{n:05d}", "title": s["title"], "artist": s["artist"],
+                                "duration": (s["end"] - s["start"]) // 1000, "thumb": None,
+                                "for": splits.match_for(s)})
+                 for n, s in enumerate(entry["songs"])]
+        return dict(entry, songs=songs, updated_at=time.time())
+
+    service = _service(tmp_path, lambda video: _entry(method=splits.CHAPTERS), matcher=matcher)
+    service.request(LONG)
+    assert _spin(lambda: bool(service.entry(VID)) and "match" in service.entry(VID)["songs"][0])
+    assert service.entry(VID)["aligned"]
+    tracks, _ = service.expand([LONG])
+    assert [t["id"] for t in tracks] == ["single00000", "single00001", "single00002"]
+
+
+def test_an_entry_with_record_positions_for_artists_is_repaired_at_start(tmp_path, folder):
+    broken = _entry(2)
+    for n, song in enumerate(broken["songs"]):
+        song["artist"] = f"A{n + 1}"
+    splits.write_file(tmp_path / "splits.json", {VID: dict(broken, updated_at=1.0)}, "testbox")
+    service = _service(tmp_path, lambda video: None)
+    assert [s["artist"] for s in service.entry(VID)["songs"]] == ["Ain't No Limits"] * 2
+    assert service.entry(VID)["updated_at"] > 1.0          # newer: it wins on the other devices
+    service.flush()
+    data = json.loads((folder / splits.FILENAME).read_text())
+    assert data["videos"][VID]["songs"][0]["artist"] == "Ain't No Limits"
+    on_disk = splits.read_file(tmp_path / "splits.json")
+    assert on_disk[VID]["songs"][1]["artist"] == "Ain't No Limits"

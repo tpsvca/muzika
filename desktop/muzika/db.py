@@ -513,6 +513,14 @@ class Store:
                 out.append(_row_to_track(row))
         return out
 
+    def videos_in_use(self) -> set[str]:
+        """Every video saved, or played, whole or as a song inside it."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT video_id FROM playlist_tracks UNION SELECT video_id FROM favourites "
+                "UNION SELECT video_id FROM history").fetchall()
+        return {row["video_id"].split("#", 1)[0] for row in rows}
+
     def _renumber(self, playlist_id: int) -> None:
         with self._lock:
             rows = self._db.execute(

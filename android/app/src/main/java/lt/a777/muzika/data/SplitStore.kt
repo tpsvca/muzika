@@ -31,9 +31,10 @@ import java.util.concurrent.Executors
  * else is asked of the desktop with a `wanted` entry, and its answer arrives
  * through `muzika-splits.json` in the sync folder.
  *
- * One video at a time, in the background, with a breath between two, so a
- * playlist of fifty mixes is not fifty page fetches in a burst. A video being
- * played jumps the line.
+ * Up to [PARALLEL] videos at a time, in the background, so opening a playlist
+ * with several mixes splits them all within seconds, yet a playlist of fifty
+ * mixes is not fifty page fetches in one burst. A video being played jumps
+ * the line.
  *
  * Mirrors the desktop's `split_service.py`. Its state lives on the main
  * thread; files are read and written on one writer thread, in order.
@@ -48,8 +49,22 @@ object SplitStore {
     private const val POLL_MS = 4_000L
     /** Several edits in a row write the shared file once. */
     private const val EXPORT_DELAY_MS = 2_000L
-    /** Between two videos looked at: one page fetch at a time, never a burst. */
-    private const val PAUSE_BETWEEN_MS = 1_500L
+    /**
+     * Page reads at once for what is in front of the user - a list opened,
+     * the queue, a search, a merge. One at a time with a 1.5 s breath made a
+     * playlist of six mixes take half a minute to split; four is what the
+     * desktop's merge reads lists with - quick, without looking like a flood.
+     */
+    private const val PARALLEL = 4
+    /** A short breath per slot between two reads, so fifty mixes are never a burst. */
+    private const val PAUSE_BETWEEN_MS = 250L
+    /**
+     * The start-up sweep of every saved long video ([scan]) stays one read at
+     * a time with a long breath: a library of a hundred mixes read four at a
+     * time is a burst YouTube answers with an HTML error page instead of JSON
+     * (seen on the emulator), and that spoils the stream lookups too.
+     */
+    private const val BACKLOG_PAUSE_MS = 1_500L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -81,7 +96,27 @@ object SplitStore {
     var onChanged: ((String, Splits.Entry) -> Unit)? = null
 
     private val queue = ArrayDeque<Track>()
-    private var running: String? = null
+    /** The start-up sweep's videos: read only when [queue] is empty, one at a time. */
+    private val backlog = ArrayDeque<Track>()
+    /** Videos whose page is being read right now, at most [PARALLEL]. */
+    private val running = HashSet<String>()
+
+    /**
+     * Videos queued only for a quiet look (a search showed them): chapters and
+     * the description are read, but nothing is asked of the desktop when they
+     * hold none - nobody has played or saved them yet.
+     */
+    private val quiet = HashSet<String>()
+
+    /**
+     * Videos read quietly that turned out to have neither chapters nor a
+     * tracklist. If one is then played or saved, the desktop is asked
+     * straight away, without reading the same page again.
+     */
+    private val peeked = HashMap<String, Track>()
+
+    /** Waiting for a video's look to finish - see [detectNow]. */
+    private val waiters = HashMap<String, MutableList<kotlinx.coroutines.CompletableDeferred<Unit>>>()
 
     /**
      * Videos this process has looked at already. A `wanted` entry still
@@ -146,6 +181,49 @@ object SplitStore {
     }
 
     /**
+     * A search just showed these: read the chapters and description of each
+     * long video not known yet, in the background, so a tap on one plays its
+     * songs at once. Quiet - the desktop is only asked about a video someone
+     * actually plays, saves or opens ([request]).
+     */
+    fun peek(tracks: List<Track>) {
+        if (localFile == null) return
+        val ids = tracks.filter { Splits.isLong(it) }.mapTo(HashSet()) { it.id }
+        scope.launch {
+            // The last search's quiet looks not started yet are dropped: a
+            // new search means those results are gone from the screen.
+            val stale = quiet.filter { it !in ids && it !in running }.toSet()
+            queue.removeAll { it.id in stale }
+            quiet.removeAll(stale)
+            for (track in tracks) if (Splits.isLong(track)) request(track, quietly = true)
+        }
+    }
+
+    /**
+     * Look inside every long video in [tracks] not known yet and wait for it,
+     * up to [timeoutMs] - for a merge, which saves the songs, not the videos.
+     * The looks run [PARALLEL] at a time; whatever is still unknown at the
+     * deadline is saved whole and put in line later by [rewriteSaved].
+     */
+    suspend fun detectNow(tracks: List<Track>, timeoutMs: Long = 8_000L) {
+        if (localFile == null) return
+        val waits = withContext(Dispatchers.Main.immediate) {
+            tracks.filter { Splits.isLong(it) && wantsLook(it.id) }.distinctBy { it.id }.map { track ->
+                val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+                waiters.getOrPut(track.id) { mutableListOf() }.add(done)
+                request(track, urgent = true)
+                done
+            }
+        }
+        if (waits.isEmpty()) return
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { waits.forEach { it.await() } }
+    }
+
+    private fun finished(vid: String) {
+        waiters.remove(vid)?.forEach { it.complete(Unit) }
+    }
+
+    /**
      * For playing: long videos replaced by their songs, unknown ones queued for
      * a look - the one [start] points at first. The returned index points at
      * the first song of whatever [start] pointed at.
@@ -161,9 +239,11 @@ object SplitStore {
             // would fetch it twice. Only an already cached stream needs a look.
             val resolving = n == start && Sources.cachedUrl(track) == null
             if (Splits.isLong(track) && !resolving) request(track, urgent = n == start)
-            out.addAll(Splits.expand(listOf(track), known))
+            out.addAll(Splits.expandSegments(listOf(track), known))
         }
-        return out to newStart
+        // Standalone songs over the whole list at once, so one already in it
+        // is not added a second time. One for one: [newStart] still holds.
+        return Splits.preferStandalone(out, known) to newStart
     }
 
     /** Whether the phone is still to read this video's page - for "Finding the songs…". */
@@ -172,40 +252,71 @@ object SplitStore {
 
     // ---------------------------------------------------------------- requests
 
-    fun request(track: Track, urgent: Boolean = false) {
+    fun request(track: Track, urgent: Boolean = false, quietly: Boolean = false, sweep: Boolean = false) {
         if (localFile == null || !Splits.isLong(track)) return
         scope.launch {
             val vid = track.id
-            if (!wantsLook(vid)) return@launch
+            if (!quietly) {
+                // Read quietly before and nothing found: now it is wanted,
+                // so the desktop is asked - without a second page read.
+                peeked.remove(vid)?.let { seen ->
+                    if (entries[vid] == null) store(vid, Splits.wanted(seen, gen = 0, device = Prefs.deviceName))
+                    finished(vid)
+                    return@launch
+                }
+                quiet.remove(vid)
+            }
+            if (!wantsLook(vid)) {
+                if (vid !in running) finished(vid)    // a running look finishes by itself
+                return@launch
+            }
+            if (sweep) {
+                if (queue.none { it.id == vid } && backlog.none { it.id == vid }) backlog.addLast(track)
+                pump()
+                return@launch
+            }
+            // Wanted in front now: out of the slow sweep, into the quick line.
+            backlog.removeAll { it.id == vid }
             val at = queue.indexOfFirst { it.id == vid }
             if (at >= 0) {
                 if (urgent) queue.addFirst(queue.removeAt(at))
                 return@launch
             }
+            if (quietly && vid !in running) quiet.add(vid)
             if (urgent) queue.addFirst(track) else queue.addLast(track)
             pump()
         }
     }
 
     private fun wantsLook(vid: String): Boolean =
-        Splits.needsDetection(entries[vid]) && vid !in lookedAt && vid != running
+        Splits.needsDetection(entries[vid]) && vid !in lookedAt && vid !in running
 
     private fun pump() {
-        if (running != null) return
-        val video = queue.removeFirstOrNull() ?: return
-        if (!wantsLook(video.id)) { pump(); return }
-        running = video.id
-        working = video.id
-        scope.launch {
-            val facts = withContext(Dispatchers.IO) { Sources.inspect(video.id) }
-            running = null
-            working = null
-            // Looked at even when the page could not be read: offline, every
-            // list redraw would otherwise ask again. The next start retries.
-            lookedAt.add(video.id)
-            if (facts != null) consider(video, facts)
-            delay(PAUSE_BETWEEN_MS)
-            pump()
+        while (running.size < PARALLEL) {
+            // The sweep only gets a turn when nothing else is being read.
+            val swept = queue.isEmpty() && running.isEmpty()
+            val video = queue.removeFirstOrNull()
+                ?: (if (swept) backlog.removeFirstOrNull() else null)
+                ?: return
+            if (!wantsLook(video.id)) { finished(video.id); continue }
+            running.add(video.id)
+            working = video.id
+            Log.d(TAG, "looking inside ${video.id}${if (video.id in quiet) " (quietly)" else ""}, " +
+                "${running.size} at once, ${queue.size} waiting")
+            scope.launch {
+                val facts = withContext(Dispatchers.IO) { Sources.inspect(video.id) }
+                running.remove(video.id)
+                working = running.firstOrNull()
+                // Looked at even when the page could not be read: offline, every
+                // list redraw would otherwise ask again. The next start retries.
+                lookedAt.add(video.id)
+                val quietly = quiet.remove(video.id)
+                if (facts != null) consider(video, facts, quietly)
+                finished(video.id)
+                delay(if (swept) BACKLOG_PAUSE_MS else PAUSE_BETWEEN_MS)
+                pump()
+            }
+            if (swept) return
         }
     }
 
@@ -219,14 +330,21 @@ object SplitStore {
             if (!wantsLook(videoId)) return@launch
             lookedAt.add(videoId)
             queue.removeAll { it.id == videoId }
+            // Resolved to be played: no longer just a search result.
+            quiet.remove(videoId)
             val video = Track(id = videoId, title = facts.title, artist = Splits.defaultArtist(facts.uploader),
                 duration = facts.durationS.toInt(), thumb = facts.thumb)
             consider(video, facts)
+            finished(videoId)
         }
     }
 
-    /** Chapters, then the description; failing both, ask the desktop - once. */
-    private fun consider(video: Track, facts: Splits.Facts) {
+    /**
+     * Chapters, then the description; failing both, ask the desktop - once.
+     * A [quietly] read (a search result) asks nobody; it is remembered in
+     * [peeked] so playing it later asks without another read.
+     */
+    private fun consider(video: Track, facts: Splits.Facts, quietly: Boolean = false) {
         val vid = video.id
         val current = entries[vid]
         if (facts.durationS < Splits.LONG_S || !Splits.needsDetection(current)) return
@@ -236,6 +354,12 @@ object SplitStore {
             // A request already stands (ours or the desktop's), or the
             // desktop failed and retries by itself: nothing new to say.
             current != null -> Unit
+            quietly -> peeked[vid] = video.copy(
+                title = video.title.ifEmpty { facts.title },
+                artist = video.artist.ifEmpty { Splits.defaultArtist(facts.uploader) },
+                duration = facts.durationS.toInt(),
+                thumb = video.thumb ?: facts.thumb,
+            )
             else -> store(vid, Splits.wanted(
                 video.copy(
                     title = video.title.ifEmpty { facts.title },
@@ -251,7 +375,7 @@ object SplitStore {
         val tracks = withContext(Dispatchers.IO) {
             runCatching { Store.longTracks(Splits.LONG_S) }.getOrDefault(emptyList())
         }
-        tracks.forEach { request(it) }
+        tracks.forEach { request(it, sweep = true) }
     }
 
     /** The library took in lists from another device: scan them and bring them in line. */
@@ -282,10 +406,12 @@ object SplitStore {
         scheduleExport()
         version++
         lookedAt.remove(videoId)
+        peeked.remove(videoId)
         request(Splits.videoTrack(videoId, fresh), urgent = true)
     }
 
     private fun store(videoId: String, entry: Splits.Entry) {
+        Log.d(TAG, "songs of $videoId: ${entry.status}, ${entry.songs.size} songs (${entry.method})")
         val current = entries[videoId]
         if (current != null && current.edited && !entry.edited) return   // the user's corrections always stand
         val final = entry.copy(device = Prefs.deviceName, gen = maxOf(entry.gen, current?.gen ?: 0))
@@ -349,10 +475,15 @@ object SplitStore {
         }
     }
 
-    /** A saved list just took in a long video (a favourite, say): put it in line now. */
+    /**
+     * A saved list just took in a long video or a song of one (a favourite,
+     * say): put it in line now - its songs, or a song's standalone track -
+     * and have an unknown video looked at, so it follows once its songs are in.
+     */
     fun followSaved(track: Track) {
         val vid = Splits.parentId(track)
         if (entries[vid] != null) rewriteSaved(listOf(vid))
+        if (Splits.isLong(track)) request(track)
     }
 
     private fun saveLocal() {

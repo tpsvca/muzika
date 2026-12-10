@@ -141,6 +141,15 @@ object MuzikaPlayer {
     private var songEndJob: kotlinx.coroutines.Job? = null
 
     /**
+     * Start-delay measurement: when the current load began and how long its
+     * stream took to resolve. Logged once sound starts ("start: ... sound
+     * after N ms"), so the delay between a tap and music is a number in
+     * logcat rather than a feeling.
+     */
+    private var loadStartedAt = 0L
+    private var loadResolveMs = -1L
+
+    /**
      * Whether the app is on screen. Taking over another device's session
      * says so in a toast only then: one shown later, when the app is next
      * opened, would describe something long since over.
@@ -418,6 +427,18 @@ object MuzikaPlayer {
         player.volume = 1f
         ensureService()
         player.play()
+        // Timed like a load: sound may need the lined-up stream to buffer first.
+        val crossed = android.os.SystemClock.elapsedRealtime()
+        loadStartedAt = crossed
+        loadResolveMs = 0
+        scope.launch {
+            // Still playing a moment later and never stopped: no wait at all.
+            kotlinx.coroutines.delay(100)
+            if (loadStartedAt == crossed && player.isPlaying) {
+                android.util.Log.i(TAG, "start: ${track.id} lined up, played on without a stop")
+                loadStartedAt = 0L
+            }
+        }
         scope.launch(Dispatchers.IO) { Store.recordPlay(track) }
         prefetchNext()
         return true
@@ -437,7 +458,9 @@ object MuzikaPlayer {
         val placed = HashMap<String, Int>()
         queue.forEachIndexed { index, item ->
             if (item.id == videoId || Splits.parentId(item) == videoId) {
-                val replaced = Splits.rewrite(listOf(item), videoId, entry) ?: listOf(item)
+                // Songs as stretches of the video first; the swap for
+                // standalone tracks is done below, around the song playing.
+                val replaced = Splits.rewrite(listOf(item), videoId, entry, standalone = false) ?: listOf(item)
                 mapping[index] = replaced.map { track ->
                     placed.getOrPut(track.id) { newQueue.add(track); newQueue.size - 1 }
                 }
@@ -446,13 +469,26 @@ object MuzikaPlayer {
                 newQueue.add(item)
             }
         }
-        if (newQueue == queue) return false
 
         val old = current
         val wasLoaded = loadedTrack() != null
         // Where playback is in the whole video, so the song there carries on.
         val absolute = old?.takeIf { Splits.parentId(it) == videoId }
             ?.let { startOffset(it) + trackPositionMs() }
+        // Songs that exist on their own become those tracks (prefer_standalone),
+        // in place, so the mapping above still holds - all but the one playing:
+        // that one plays from the mix's stream, and swapping it would cut the
+        // music off mid-song. Whatever plays at the current spot after the
+        // change counts as playing too.
+        val playingIds = buildSet {
+            old?.let { add(it.id) }
+            if (absolute != null && entry.split) {
+                add(Splits.songId(videoId, entry.songs[Splits.songAt(entry, absolute)].start))
+            }
+        }
+        val swapped = Splits.preferStandalone(newQueue, mapOf(videoId to entry), keep = playingIds)
+        if (swapped !== newQueue) { newQueue.clear(); newQueue.addAll(swapped) }
+        if (newQueue == queue) return false
         val newOrder = mutableListOf<Int>()
         val used = HashSet<Int>()
         var newCursor = -1
@@ -529,6 +565,9 @@ object MuzikaPlayer {
 
     /** A queue taken in from disk or another device, brought in line with the songs known here. */
     private fun applyKnownSplits() {
+        // Long videos nobody has looked inside yet are looked at now; their
+        // songs then arrive through [applySplits] like any others.
+        SplitStore.look(queue)
         for (vid in queue.map { Splits.parentId(it) }.distinct()) {
             val entry = SplitStore.entry(vid) ?: continue
             if (entry.status == Splits.DONE || entry.status == Splits.NONE) applySplits(vid, entry)
@@ -660,10 +699,25 @@ object MuzikaPlayer {
         return true
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     fun attach(appContext: Context) {
         if (exo != null) return
         context = appContext.applicationContext
+        AudioCache.open(context)
         exo = ExoPlayer.Builder(context)
+            // Every web stream goes through the disk cache: what was prefetched
+            // plays from there, what streams now is kept for next time.
+            .setMediaSourceFactory(
+                androidx.media3.exoplayer.source.DefaultMediaSourceFactory(AudioCache.dataSourceFactory(context)))
+            // Sound as soon as one second is in, not the default two and a
+            // half: a tap should be heard. And the whole song buffered ahead
+            // (ten minutes, held to ExoPlayer's ~13 MB audio budget), not 50
+            // seconds - the song keeps playing through a dropped connection,
+            // and lands on disk whole for the next time.
+            .setLoadControl(
+                androidx.media3.exoplayer.DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(120_000, 600_000, 1_000, 2_500)
+                    .build())
             // Streaming needs the CPU and the Wi-Fi radio kept awake. Without
             // this the stream simply stops mid-song once the device dozes, and
             // never comes back - the WAKE_LOCK permission was declared in the
@@ -728,6 +782,13 @@ object MuzikaPlayer {
 
                 override fun onIsPlayingChanged(playing: Boolean) {
                     isPlaying = playing
+                    if (playing && loadStartedAt > 0) {
+                        val fromDisk = player.currentMediaItem?.localConfiguration?.uri?.host == "muzika.invalid"
+                        android.util.Log.i(TAG, "start: ${current?.id} sound after " +
+                            "${android.os.SystemClock.elapsedRealtime() - loadStartedAt} ms " +
+                            "(resolve $loadResolveMs ms${if (fromDisk) ", from disk" else ""})")
+                        loadStartedAt = 0L
+                    }
                     notifyWidget()
                     // Pausing is the moment most likely to be the last one
                     // before the process is reaped, so the exact spot is kept.
@@ -870,18 +931,27 @@ object MuzikaPlayer {
      * an extractor.
      */
     private fun prefetchNext() {
-        // Two ahead, not one: skipping twice in a row is common, and the
-        // second skip used to wait for an extractor all over again.
-        val upcoming = (1..2).mapNotNull { step ->
-            order.getOrNull(cursor + step)?.let { queue.getOrNull(it) }
-        }
-        val follows = followingIndex()
-        if (upcoming.isEmpty() && follows == null) return
+        // The next three streams of the play order (a mix counts once), their
+        // URLs resolved and their audio fetched to disk in the background -
+        // see [Prefetch] and [AudioCache]. Called on every track, queue,
+        // shuffle and repeat change; a plan replaces the last one, so fetches
+        // for songs no longer coming up stop.
+        val targets = Prefetch.plan(queue, order, cursor, repeat == REPEAT_ALL)
+        AudioCache.plan(current, targets)
+        val follows = followingIndex()?.let { order.getOrNull(it) }?.let { queue.getOrNull(it) }
+        if (follows == null && targets.isEmpty()) return
         scope.launch {
-            withContext(Dispatchers.IO) { upcoming.forEach { Sources.prefetch(it) } }
+            // The very next one first and right here, so it can be lined up
+            // in ExoPlayer at once; the rest the prefetcher resolves itself.
+            withContext(Dispatchers.IO) {
+                follows?.takeIf { AudioCache.offlineUrl(it) == null }?.let { Sources.prefetch(it) }
+            }
             lineUpNext()
         }
     }
+
+    /** What is on disk and what is coming up, for checking the prefetch from logcat. */
+    fun cacheReport(): String = AudioCache.describe()
 
     /** The [order] index that should play after the current one, if any. */
     private fun followingIndex(): Int? = when {
@@ -905,7 +975,7 @@ object MuzikaPlayer {
             // A radio is waiting for this song to end, so its first track goes
             // where the next search result would have. Without a stream for it
             // yet nothing is lined up at all: the wrong song must not follow.
-            val url = Sources.cachedUrl(tracks.first()) ?: return
+            val url = Sources.cachedUrl(tracks.first()) ?: AudioCache.offlineUrl(tracks.first()) ?: return
             player.addMediaItem(mediaItem(tracks.first(), url))
             radioLinedUp = true
             return
@@ -915,7 +985,7 @@ object MuzikaPlayer {
         // The next song of the video already playing plays on from the same
         // stream - see [switchInStream] - and needs no item of its own.
         if (sameStream(current, track)) return
-        val url = Sources.cachedUrl(track) ?: return
+        val url = Sources.cachedUrl(track) ?: AudioCache.offlineUrl(track) ?: return
         player.addMediaItem(mediaItem(track, url, clipped = true))
         queuedNext = index
     }
@@ -945,6 +1015,9 @@ object MuzikaPlayer {
             .setUri(url)
             .setMediaId(track.id)
             .setMediaMetadata(metadata(track))
+            // Kept on disk under the video and format, not the URL, which
+            // changes on every resolve: see [AudioCache].
+            .setCustomCacheKey(AudioCache.keyFor(track, url))
             .also { builder ->
                 val start = startOffset(track)
                 if (clipped && start > 0) {
@@ -1016,7 +1089,12 @@ object MuzikaPlayer {
         loading = true
         val token = resolveToken
         scope.launch {
-            val url = withContext(Dispatchers.IO) { Sources.resolve(track) }
+            // A fresh URL - the held one is what just failed - and with no
+            // network, the copy on disk if it is whole.
+            val url = withContext(Dispatchers.IO) {
+                Sources.forget(track)
+                Sources.resolve(track) ?: AudioCache.offlineUrl(track)
+            }
             if (token != resolveToken) return@launch
             recovering = false
             if (!wantsPlay) {
@@ -1087,8 +1165,12 @@ object MuzikaPlayer {
      */
     private fun startSongRadio(): Boolean {
         val seed = current ?: return false
-        val tracks = pendingSongRadio() ?: return false
+        val radio = pendingSongRadio() ?: return false
         songRadio = null
+        // Like every other way into the queue: long videos as their songs,
+        // unknown ones looked at. The first stays first - it is what
+        // ExoPlayer may already have crossed into.
+        val tracks = listOf(radio.first()) + SplitStore.expandToPlay(radio.drop(1), null).first
         queue = listOf(seed) + tracks
         order = queue.indices.toMutableList()
         cursor = 1
@@ -1169,6 +1251,7 @@ object MuzikaPlayer {
         else if (position == cursor) { cursor--; next() }
         saveQueue()
         publishQueue()
+        prefetchNext()
     }
 
     fun clear() {
@@ -1176,6 +1259,7 @@ object MuzikaPlayer {
         queue = emptyList(); order = mutableListOf(); cursor = -1
         current = null; isPlaying = false; source = null; resumeAtMs = 0
         publishQueue()
+        AudioCache.plan(null, emptyList())
         Session.clear()
     }
 
@@ -1243,7 +1327,7 @@ object MuzikaPlayer {
         wantsPlay = true
         ensureService(); exo?.play()
     }
-    fun pause() { wantsPlay = false; exo?.pause() }
+    fun pause() { wantsPlay = false; loadStartedAt = 0L; exo?.pause() }
 
     /**
      * The paused notification was swiped away, which Media3 delivers as stop.
@@ -1317,6 +1401,7 @@ object MuzikaPlayer {
         currentIndex?.let { cursor = order.indexOf(it) }
         saveQueue()
         publishQueue()
+        prefetchNext()
     }
 
     fun cycleRepeat() {
@@ -1349,10 +1434,20 @@ object MuzikaPlayer {
         val token = resolveToken
         // Where in its stream it starts: for a song, a spot in the video.
         val streamStart = startOffset(track) + startAtMs
+        val started = android.os.SystemClock.elapsedRealtime()
+        loadStartedAt = started
 
         scope.launch {
-            val url = withContext(Dispatchers.IO) { Sources.resolve(track) }
+            // A stream whose audio is all on disk needs no URL at all: no
+            // extractor, no network before the first note. Otherwise a URL we
+            // hold, or a fresh one.
+            val url = withContext(Dispatchers.IO) {
+                Sources.cachedUrl(track)?.takeUnless { AudioCache.has(track) }
+                    ?: AudioCache.offlineUrl(track)
+                    ?: Sources.resolve(track)
+            }
             if (token != resolveToken) return@launch
+            loadResolveMs = android.os.SystemClock.elapsedRealtime() - started
             loading = false
             // The video's songs may have become known while its stream was
             // fetched (the same page lists the chapters): play the song now

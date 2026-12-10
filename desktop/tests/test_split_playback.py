@@ -273,3 +273,43 @@ def test_a_video_that_cannot_be_streamed_is_skipped_whole(player):
     player.set_queue(SONGS + [OTHER], 0, shuffle=False)
     assert _spin(lambda: player.current["id"] == OTHER["id"] and player._loaded, seconds=8)
     assert failing["stream_calls"] == 1          # not once per song
+
+
+class _Cache:
+    """Stands in for the audio cache: one file on disk, and the wishes."""
+
+    def __init__(self, files: dict[str, Path]) -> None:
+        self.files = files
+        self.wishes: list[list[str]] = []
+
+    def path(self, video_id):
+        return self.files.get(video_id)
+
+    def has(self, video_id):
+        return video_id in self.files
+
+    def want(self, ids):
+        self.wishes.append(list(ids))
+
+
+@needs_gst
+def test_a_buffered_song_plays_from_disk_without_looking_anything_up(player, tmp_path):
+    clip = Path(player._api.uri.replace("file://", ""))
+    player._cache = _Cache({"zzzzzzzzzzz": clip})
+    player.set_queue([OTHER], 0, shuffle=False)
+    assert _settled(player)
+    assert player._api.fetched == []
+    assert player._bin.get_property("current-uri").startswith("file://")
+
+
+@needs_gst
+def test_the_next_three_songs_are_asked_for_and_a_mix_counts_once(player):
+    player._cache = _Cache({})
+    a, b, c, d = ({"kind": "song", "id": f"{x * 11}", "title": x, "duration": 60} for x in "abcd")
+    player.set_queue([OTHER, SONGS[0], SONGS[1], a, b, c, d], 0, shuffle=False)
+    assert _settled(player)
+    # What is playing, then the next three: two songs of one mix (one file) and a.
+    assert player._cache.wishes[-1] == ["zzzzzzzzzzz", VID, "aaaaaaaaaaa"]
+    player.next(user=True)
+    assert _spin(lambda: player.current["id"] == SONGS[0]["id"] and player._loaded)
+    assert player._cache.wishes[-1] == [VID, "aaaaaaaaaaa", "bbbbbbbbbbb"]

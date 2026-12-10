@@ -101,7 +101,10 @@ def is_long(track: dict | None) -> bool:
 
 # ------------------------------------------------------------ reading names
 
-_NUMBERING = re.compile(r"^\s*(?:\d{1,3}\s*[).:\-–—]\s+|\d{1,3}[).]\s*|[#№]\s*\d{1,3}\s*[).:\-–—]?\s*)")
+# Track numbers in front of a title: "1) ", "01. ", "#3 ", and a record's side
+# and place ("A1 – ", "B12. "), which read as "Artist - Song" otherwise.
+_NUMBERING = re.compile(r"^\s*(?:[A-H]?\d{1,3}\s*[).:\-–—]\s+|\d{1,3}[).]\s*|[#№]\s*\d{1,3}\s*[).:\-–—]?\s*)")
+_POSITION = re.compile(r"^[A-H]\d{1,2}$")
 _DASHES = re.compile(r"^\s*[-–—|:•·]+\s*|\s*[-–—|:•·]+\s*$")
 _STAMP = r"(?:\d{1,2}:)?\d{1,2}:\d{2}"
 _LINE = re.compile(
@@ -164,6 +167,21 @@ def _norm(value: str | None) -> str:
     value = unicodedata.normalize("NFKD", (value or "").lower())
     value = "".join(c for c in value if not unicodedata.combining(c))
     return re.sub(r"[^a-z0-9]+", " ", value).strip()
+
+
+def repair_positions(entry: dict) -> dict | None:
+    """An entry split by chapters like "A1 – Mano Pasaka" before record
+    positions were understood: the "A1" became each song's artist. Returns the
+    entry with the video's artist put back, or None when nothing needs it.
+    The user's own corrections are left alone."""
+    if not entry or entry.get("edited"):
+        return None
+    songs = entry.get("songs") or []
+    if not any(_POSITION.match(s.get("artist") or "") for s in songs):
+        return None
+    fixed = [dict(s, artist=entry.get("artist") or "") if _POSITION.match(s.get("artist") or "") else s
+             for s in songs]
+    return dict(entry, songs=fixed)
 
 
 def default_artist(uploader: str) -> str:
@@ -409,6 +427,89 @@ def expand(tracks: list[dict], entries: dict[str, dict]) -> list[dict]:
         entry = entries.get(track.get("id") or "") if is_long(track) else None
         if entry and entry.get("status") == DONE and len(entry.get("songs") or []) > 1:
             out.extend(songs_as_tracks(track, entry))
+        else:
+            out.append(track)
+    return out
+
+
+# ------------------------------------------------- the songs on their own
+
+# A song inside a mix is often on YouTube Music on its own too (measured: 4-5
+# of the first 6 songs of the DV8 and "Rock 'n' Rebels" mixes). That one is
+# used instead wherever it fits: its own start and end, its own id for
+# playlists, radio and lyrics. ``match`` on a song records the lookup:
+# {"id", "title", "artist", "duration", "thumb", "for"} - or "id": null when
+# nothing fitted - and "for" is the "title|artist" it was looked up for, so a
+# rename makes it stale.
+MATCH_SLACK_S = 12          # the mix's cut and the single differ by a fade
+MATCH_SLACK_SHARE = 0.08
+_UNNAMED = re.compile(r"^Part \d+$")
+
+
+def match_for(song: dict) -> str:
+    return f"{song.get('title') or ''}|{song.get('artist') or ''}"
+
+
+def wants_match(song: dict) -> bool:
+    """A named song not looked up yet under its current name."""
+    title = song.get("title") or ""
+    if not title or _UNNAMED.match(title) or song.get("repeat_of") is not None:
+        return False
+    match = song.get("match")
+    return not isinstance(match, dict) or match.get("for") != match_for(song)
+
+
+def needs_matching(entry: dict | None) -> bool:
+    return bool(entry) and entry.get("status") == DONE and len(entry.get("songs") or []) > 1 \
+        and any(wants_match(s) for s in entry["songs"])
+
+
+def valid_match(song: dict) -> dict | None:
+    match = song.get("match")
+    if isinstance(match, dict) and match.get("id") and match.get("for") == match_for(song):
+        return match
+    return None
+
+
+def lengths_fit(song_s: float, single_s: float) -> bool:
+    return abs(single_s - song_s) <= max(MATCH_SLACK_S, MATCH_SLACK_SHARE * song_s)
+
+
+def standalone_of(track: dict, entries: dict[str, dict]) -> dict | None:
+    """The song on its own for a song inside a mix, if one was found."""
+    seg = segment_of(track)
+    if not seg:
+        return None
+    entry = entries.get(seg[0])
+    if not entry or entry.get("status") != DONE:
+        return None
+    song = next((s for s in entry.get("songs") or []
+                 if int(s["start"]) // 1000 * 1000 == seg[1]), None)
+    match = valid_match(song) if song else None
+    if not match:
+        return None
+    return {"kind": "song", "id": match["id"], "title": match.get("title") or song.get("title") or "",
+            "subtitle": match.get("artist") or song.get("artist") or "",
+            "thumb": match.get("thumb") or track.get("thumb"),
+            "duration": int(match.get("duration") or track.get("duration") or 0),
+            "mix": track.get("mix") or entry.get("title") or ""}
+
+
+def prefer_standalone(tracks: list[dict], entries: dict[str, dict],
+                      taken: set[str] | None = None, keep: set[int] | None = None) -> list[dict]:
+    """Songs inside mixes swapped for the songs on their own, where found.
+
+    Never into a duplicate: a single already in the list (or in ``taken``)
+    leaves the mix's song as it is. ``keep`` holds positions not to touch -
+    the song playing from the mix's stream right now.
+    """
+    present = set(taken if taken is not None else (t.get("id") for t in tracks))
+    out = []
+    for n, track in enumerate(tracks):
+        single = None if keep and n in keep else standalone_of(track, entries)
+        if single and single["id"] not in present:
+            present.add(single["id"])
+            out.append(single)
         else:
             out.append(track)
     return out

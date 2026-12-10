@@ -32,7 +32,8 @@ class MuzikaApp(Adw.Application):
                          flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.api = Api()
         self.store = Store()
-        self.player = Player(self.api, self.store)
+        from . import audio_cache
+        self.player = Player(self.api, self.store, cache=audio_cache.shared())
         self._window: MuzikaWindow | None = None
         self._mpris: MprisServer | None = None
 

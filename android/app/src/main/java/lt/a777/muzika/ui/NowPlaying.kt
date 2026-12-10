@@ -212,6 +212,9 @@ private fun SongPane(toast: (String) -> Unit, onChanged: () -> Unit) {
                             Store.toggleFavourite(playing).also { _ -> Sync.push() }
                         }
                         favourite = state
+                        // A long video is kept as its songs, a song of a mix
+                        // as its standalone track when there is one.
+                        if (state) lt.a777.muzika.data.SplitStore.followSaved(playing)
                         toast(if (state) "Added to favourites" else "Removed from favourites")
                         onChanged()
                     }

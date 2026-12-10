@@ -5,8 +5,8 @@ In order of cost, stopping at the first that answers:
 1. **Chapters.** yt-dlp returns them with the metadata it fetches anyway, and
    it already turns a timestamped tracklist in the description into chapters.
 2. **Description timestamps** in forms yt-dlp does not read ("00:00-02:57 X").
-3. **Silence.** ffmpeg reads the lowest-bitrate audio stream (about 24 MB and
-   16 s for an hour) and reports the gaps between songs. On real mixes these
+3. **Silence.** ffmpeg reads the audio (from the shared audio cache, which
+   the player then plays from) and reports the gaps between songs. On real mixes these
    matched the uploader's own chapters to within 1.4 s.
 4. **Names for the parts**: the album the description links to, or an album by
    the uploader whose length fits the video, gives every part its title - and
@@ -28,6 +28,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import warnings
 
@@ -50,12 +51,32 @@ SAME_SONG = 0.7
 
 # ------------------------------------------------------------------ video
 
+_INFO: dict[str, tuple[float, dict]] = {}
+_INFO_TTL_S = 30 * 60
+
+
 def video_info(video_id: str) -> dict:
-    import yt_dlp
-    opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
-            "format": "worstaudio[acodec=opus]/worstaudio/bestaudio"}
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+    """The video's metadata - kept a while: the quick look and the full one
+    after it would otherwise ask twice."""
+    hit = _INFO.get(video_id)
+    if hit and time.time() - hit[0] < _INFO_TTL_S:
+        return hit[1]
+    info = _video_info(video_id)
+    _INFO[video_id] = (time.time(), info)
+    return info
+
+
+def _video_info(video_id: str) -> dict:
+    # In a process of its own: yt-dlp's work is pure Python, and twenty
+    # quick looks after a search would otherwise hold the interpreter lock
+    # the player needs to start a song.
+    cmd = [sys.executable, "-m", "yt_dlp", "-J", "--skip-download", "--no-playlist",
+           "--no-warnings", "-f", "worstaudio[acodec=opus]/worstaudio/bestaudio",
+           f"https://www.youtube.com/watch?v={video_id}"]
+    done = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    if done.returncode != 0:
+        raise RuntimeError(((done.stderr or "").strip().splitlines() or ["yt-dlp failed"])[-1])
+    info = json.loads(done.stdout)
     return {
         "duration": float(info.get("duration") or 0),
         "title": info.get("title") or "",
@@ -63,44 +84,20 @@ def video_info(video_id: str) -> dict:
         "description": info.get("description") or "",
         "chapters": info.get("chapters") or [],
         "thumb": info.get("thumbnail"),
-        "url": info.get("url"),
-        "headers": info.get("http_headers") or {},
     }
 
 
-DOWNLOAD_ATTEMPTS = 4
-
-
 def fetch_audio(video_id: str, folder: str, duration_s: float) -> str:
-    """The video's lowest-bitrate audio, downloaded once (about 24 MB an hour).
+    """The video's audio on disk, from the shared audio cache.
 
     Silence detection, the repeat check and Shazam samples all read this one
-    local file. Reading YouTube's URL directly is throttled to about real
-    time - a minute of waiting for every minute read - while yt-dlp's chunked
-    download takes seconds.
+    local file, and the player plays it afterwards: a mix that is split is
+    downloaded once. Reading YouTube's URL directly is throttled to about
+    real time, while yt-dlp's chunked download takes seconds (an 80-minute
+    mix: 12 s). ``folder`` and ``duration_s`` are no longer needed.
     """
-    target = os.path.join(folder, "audio.%(ext)s")
-    cmd = [sys.executable, "-m", "yt_dlp", "-q", "--no-warnings", "--no-part", "--no-playlist",
-           "-f", "worstaudio[acodec=opus]/worstaudio/bestaudio", "-o", target,
-           f"https://www.youtube.com/watch?v={video_id}"]
-    # YouTube answers "403 Forbidden" to about one download in three, at
-    # random; a fresh run (a fresh URL) usually goes through.
-    error = ""
-    for attempt in range(DOWNLOAD_ATTEMPTS):
-        if attempt:
-            time.sleep(3 * attempt)
-        for leftover in os.listdir(folder):
-            if leftover.startswith("audio."):
-                os.remove(os.path.join(folder, leftover))
-        done = subprocess.run(cmd, capture_output=True, text=True,
-                              timeout=max(300, int(duration_s / 3600 * 600)))
-        found = [f for f in os.listdir(folder) if f.startswith("audio.")]
-        if done.returncode == 0 and found:
-            return os.path.join(folder, found[0])
-        error = (done.stderr or "").strip().splitlines()[-1:] or ["no audio file"]
-        error = error[0]
-        log.info("download of %s failed (attempt %d): %s", video_id, attempt + 1, error)
-    raise RuntimeError(f"the audio could not be downloaded: {error}")
+    from . import audio_cache
+    return str(audio_cache.shared().fetch(video_id))
 
 
 def silence_cuts(path: str) -> list[float]:
@@ -385,6 +382,40 @@ def name_with_shazam(path: str, songs: list[dict], budget_s: float = SHAZAM_BUDG
 
 # ------------------------------------------------------------------ detect
 
+def detect_quick(video: dict) -> dict | None:
+    """What the metadata alone tells: chapters, a tracklist, an album of the
+    right length. About two seconds and no download. None when only the
+    sound can tell (silence detection).
+    """
+    vid = video["id"]
+    info = video_info(vid)
+    duration = info["duration"] or float(video.get("duration") or 0)
+    entry = {"title": info["title"] or video.get("title") or "",
+             "artist": splits.default_artist(info["uploader"]),
+             "duration": int(duration), "thumb": video.get("thumb") or info["thumb"],
+             "updated_at": time.time(), "device": "desktop"}
+    songs = splits.from_chapters(info["chapters"], duration, info["uploader"])
+    method = splits.CHAPTERS
+    if not songs:
+        songs = splits.from_marks(splits.parse_timestamps(info["description"]), duration,
+                                  info["uploader"])
+        method = splits.DESCRIPTION
+    if songs:
+        return dict(entry, status=splits.DONE, method=method, songs=songs)
+    if duration < splits.LONG_S:
+        return dict(entry, status=splits.NONE, method=None, songs=[])
+    album = find_album(info)
+    if album:
+        artist = album["artist"] or entry["artist"]
+        named = splits.from_album_lengths(album["tracks"], duration, artist)
+        if named:
+            for song in named:
+                song["thumb"] = album.get("cover")
+            # Lined up with the gaps in the sound later, when it is played.
+            return dict(entry, status=splits.DONE, method=splits.ALBUM, songs=named)
+    return None
+
+
 def detect(video: dict, use_shazam: bool = True) -> dict:
     """Work out the songs inside one video. Returns a splits entry.
 
@@ -492,6 +523,83 @@ def name_entry(video_id: str, entry: dict) -> dict | None:
         if not _name_and_copy(path, parts):
             return None
     return dict(entry, songs=parts, updated_at=time.time())
+
+
+# ------------------------------------------------------- songs on their own
+
+_local = threading.local()
+
+
+def _ytm_songs(query: str) -> list[dict]:
+    if getattr(_local, "ytm", None) is None:
+        from ytmusicapi import YTMusic
+        _local.ytm = YTMusic()
+    found = []
+    for r in _local.ytm.search(query, filter="songs", limit=5)[:5]:
+        if not r.get("videoId"):
+            continue
+        thumbs = r.get("thumbnails") or []
+        found.append({"id": r["videoId"], "title": r.get("title") or "",
+                      "artist": ", ".join(a["name"] for a in r.get("artists") or [] if a.get("name")),
+                      "duration": int(r.get("duration_seconds") or 0),
+                      "thumb": thumbs[-1]["url"] if thumbs else None})
+    return found
+
+
+def find_single(song: dict, search=None) -> dict | None:
+    """The song on its own on YouTube Music: same song (title without
+    version notes), same main artist, and a length that fits."""
+    from . import radio
+    search = search or _ytm_songs
+    want_title, want_artist = radio.song_key({"title": song.get("title"), "subtitle": song.get("artist")})
+    if not want_title or not want_artist:
+        return None
+    length_s = (int(song["end"]) - int(song["start"])) / 1000
+    for hit in search(f"{song.get('artist')} {song.get('title')}"):
+        title, artist = radio.song_key({"title": hit["title"], "subtitle": hit["artist"]})
+        if title != want_title:
+            continue
+        if not (artist == want_artist or want_artist in artist or artist in want_artist):
+            continue
+        if not hit["duration"] or not splits.lengths_fit(length_s, hit["duration"]):
+            continue
+        return hit
+    return None
+
+
+MATCH_WORKERS = 4
+
+
+def match_entry(entry: dict, search=None) -> dict | None:
+    """Every named song of a split video looked up on its own. Returns the
+    entry stamped now, or None when there was nothing to look up."""
+    from concurrent.futures import ThreadPoolExecutor
+    songs = [dict(s) for s in entry.get("songs") or []]
+    todo = [n for n, s in enumerate(songs) if splits.wants_match(s)]
+    if not todo:
+        return None
+
+    def look(n):
+        try:
+            return n, find_single(songs[n], search)
+        except Exception as exc:  # noqa: BLE001 - not found this time; tried again next start
+            log.info("could not look up %s: %s", songs[n].get("title"), exc)
+            return n, False
+
+    with ThreadPoolExecutor(max_workers=MATCH_WORKERS) as pool:
+        results = list(pool.map(look, todo))
+    looked = 0
+    for n, hit in results:
+        if hit is False:
+            continue
+        looked += 1
+        key = splits.match_for(songs[n])
+        songs[n]["match"] = dict(hit, **{"for": key}) if hit else {"id": None, "for": key}
+    if not looked:
+        raise RuntimeError("YouTube Music did not answer")
+    log.info("songs on their own: %d of %d found",
+             sum(1 for n, h in results if h), len(todo))
+    return dict(entry, songs=songs, updated_at=time.time())
 
 
 def to_json(entry: dict) -> str:

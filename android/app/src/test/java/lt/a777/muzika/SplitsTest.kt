@@ -76,6 +76,13 @@ class SplitsTest {
         assertEquals("Fire", Splits.cleanTitle("01. Fire"))
         assertEquals("Felonies and Melodies", Splits.cleanTitle("Felonies and Melodies"))
         assertEquals("99 Problems", Splits.cleanTitle("99 Problems"))
+        // A record's side and place: not the artist of "A1 – Mano Pasaka".
+        assertEquals("Mano Pasaka", Splits.cleanTitle("A1 – Mano Pasaka"))
+        assertEquals("Aidas", Splits.cleanTitle("B12. Aidas"))
+        assertEquals("Mano Pasaka" to "B. Gorbulskis",
+            Splits.splitArtist(Splits.cleanTitle("A1 – Mano Pasaka"), "B. Gorbulskis"))
+        assertEquals("B52s - Rock Lobster", Splits.cleanTitle("B52s - Rock Lobster"))
+        assertEquals("U2 - One", Splits.cleanTitle("U2 - One"))
     }
 
     @Test
