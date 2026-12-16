@@ -1,3 +1,18 @@
+## 2026-12-16 — Desktop no longer grows to gigabytes (v1.18.1)
+
+### Fixed
+- **What**: closed pages and redrawn song lists are freed again on the desktop. Every song row ever drawn, and every playlist, album or artist page ever opened, used to stay in memory with all its covers: the running app had reached 1.6 GB after 37 hours (1.3 GB of it heap). In a test run, opening the 11 playlists three times took it from 300 MB to 3.5 GB; it now goes back to about 350 MB after each round.
+- **Why**: reported ("eating RAM so much"). Handlers that refer to a row or page, connected to the row's own buttons or to the player, form a reference cycle that runs through GTK's C side, where Python's collector cannot see it. The pages unhooked from the player only on "destroy", which a page held by the player never reaches.
+- **Details**:
+  - Song rows pass their button clicks on by looking up the row from the button, holding no reference to it.
+  - Pages that come and go (playlist, album/artist/playlist, mood, local album/artist) connect through `BasePage.hook()`. The window releases a page when it is popped or replaced away, and a page that redraws drops the old content's handlers.
+  - 3 s after a page closes, the window hands the freed memory back to the system (`malloc_trim`); otherwise the process keeps its high-water mark.
+  - The "now playing" mark on song rows is set by walking the open pages. The list of weakrefs it used went dead with rows still on screen once rows were freeable: PyGObject drops and re-creates a widget's Python wrapper.
+
+### Tests
+- Desktop: 205 passed. New `tests/test_memory.py`: a dropped row and a released page are freed at the GTK level, a row still passes on clicks after Python lets go of it, a page left unreleased stays alive (what release is for), and redrawing keeps the player hook. 4 of its 5 tests fail on v1.18.0.
+- Real window in a throwaway HOME, the owner's library copied in, animations off: 11 playlists opened and closed per round, plus a sidebar switch away from an open playlist. Object counts were flat over 6 rounds. A click on a row of an open 467-song playlist still reached the player.
+
 ## 2026-12-10 — Next songs ready on disk, songs from mixes as the real tracks (v1.18.0)
 
 ### Added

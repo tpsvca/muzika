@@ -122,7 +122,6 @@ class LocalPlaylistPage(BasePage):
         super().__init__(ctx, "Playlist")
         self._playlist_id = playlist_id
         self._play_content: Adw.ButtonContent | None = None
-        self._handlers: list[int] = []
 
         menu_button = Gtk.MenuButton()
         menu_button.set_icon_name("view-more-symbolic")
@@ -142,24 +141,16 @@ class LocalPlaylistPage(BasePage):
             content.append(Gtk.Label(label=label, xalign=0.0))
             button.set_child(content)
             button.add_css_class("flat")
-            button.connect("clicked", lambda _b, cb=callback: (popover.popdown(), cb()))
+            self.hook(button, "clicked", lambda _b, cb=callback: (popover.popdown(), cb()))
             menu_box.append(button)
         popover.set_child(menu_box)
         menu_button.set_popover(popover)
         self._header.pack_end(menu_button)
 
         player = self.ctx.player
-        self._handlers = [
-            player.connect("state-changed", lambda *_: self._sync_play_button()),
-            player.connect("track-changed", lambda *_: self._sync_play_button()),
-        ]
-        self.connect("destroy", self._drop_handlers)
+        self.hook(player, "state-changed", lambda *_: self._sync_play_button())
+        self.hook(player, "track-changed", lambda *_: self._sync_play_button())
         self.reload()
-
-    def _drop_handlers(self, *_args) -> None:
-        for handler in self._handlers:
-            self.ctx.player.disconnect(handler)
-        self._handlers = []
 
     # ------------------------------------------------------------------ state
 
@@ -271,7 +262,7 @@ class LocalPlaylistPage(BasePage):
         play.add_css_class("suggested-action")
         play.add_css_class("pill")
         play.set_sensitive(bool(tracks))
-        play.connect("clicked", lambda _b: self._on_play_clicked(tracks))
+        self.hook(play, "clicked", lambda _b: self._on_play_clicked(tracks))
         buttons.append(play)
 
         shuffle = Gtk.Button()
@@ -279,7 +270,7 @@ class LocalPlaylistPage(BasePage):
             icon_name="media-playlist-shuffle-symbolic", label="Shuffle"))
         shuffle.add_css_class("pill")
         shuffle.set_sensitive(bool(tracks))
-        shuffle.connect("clicked", lambda _b: self.ctx.play_tracks(
+        self.hook(shuffle, "clicked", lambda _b: self.ctx.play_tracks(
             tracks, shuffle=True, source=self._source_id()))
         buttons.append(shuffle)
 
@@ -287,7 +278,7 @@ class LocalPlaylistPage(BasePage):
         queue.add_css_class("pill")
         queue.set_tooltip_text("Add to queue")
         queue.set_sensitive(bool(tracks))
-        queue.connect("clicked", lambda _b: self.ctx.enqueue(tracks))
+        self.hook(queue, "clicked", lambda _b: self.ctx.enqueue(tracks))
         buttons.append(queue)
 
         text.append(buttons)
@@ -308,20 +299,20 @@ class LocalPlaylistPage(BasePage):
         up.set_valign(Gtk.Align.CENTER)
         up.set_tooltip_text("Move up")
         up.set_sensitive(index > 0)
-        up.connect("clicked", lambda _b: self._move(track["id"], -1))
+        self.hook(up, "clicked", lambda _b: self._move(track["id"], -1))
 
         down = Gtk.Button.new_from_icon_name("go-down-symbolic")
         down.add_css_class("flat")
         down.set_valign(Gtk.Align.CENTER)
         down.set_tooltip_text("Move down")
         down.set_sensitive(index < len(tracks) - 1)
-        down.connect("clicked", lambda _b: self._move(track["id"], 1))
+        self.hook(down, "clicked", lambda _b: self._move(track["id"], 1))
 
         remove = Gtk.Button.new_from_icon_name("list-remove-symbolic")
         remove.add_css_class("flat")
         remove.set_valign(Gtk.Align.CENTER)
         remove.set_tooltip_text("Remove from playlist")
-        remove.connect("clicked", lambda _b: self._remove(track))
+        self.hook(remove, "clicked", lambda _b: self._remove(track))
 
         row.add_suffix(up)
         row.add_suffix(down)

@@ -6,7 +6,6 @@ import logging
 import threading
 import time
 
-import weakref
 
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk
 
@@ -41,7 +40,6 @@ class MuzikaWindow(Adw.ApplicationWindow):
         self.store = store
         self.player = player
         self._now_playing: NowPlayingPage | None = None
-        self._song_rows: list[weakref.ref] = []
         self._export_source = 0
         self._sync_monitor = None
         self._sync_reload_source = 0
@@ -70,6 +68,10 @@ class MuzikaWindow(Adw.ApplicationWindow):
         self._split.set_sidebar(self._build_sidebar())
 
         self._nav = Adw.NavigationView()
+        self._open_pages: list = []
+        self._trim_source = 0
+        self._nav.connect("popped", self._release_closed_pages)
+        self._nav.connect("replaced", self._release_closed_pages)
         content = Adw.NavigationPage()
         content.set_title("Muzika")
         content.set_child(self._nav)
@@ -379,19 +381,19 @@ class MuzikaWindow(Adw.ApplicationWindow):
         # An album or artist found on disk has no catalogue page to fetch.
         if item.get("source") == "local":
             from .library import LocalCollectionPage
-            self._nav.push(LocalCollectionPage(self, item))
+            self._push_page(LocalCollectionPage(self, item))
             if self._split.get_collapsed():
                 self._split.set_show_content(True)
             return
         if not item.get("id"):
             self.toast("This item cannot be opened.")
             return
-        self._nav.push(DetailPage(self, item))
+        self._push_page(DetailPage(self, item))
         if self._split.get_collapsed():
             self._split.set_show_content(True)
 
     def open_mood(self, mood: dict) -> None:
-        self._nav.push(MoodPage(self, mood))
+        self._push_page(MoodPage(self, mood))
 
     def open_library_tab(self, name: str) -> None:
         """Jump to one of the Library tabs - Home's "See all" links here."""
@@ -399,12 +401,48 @@ class MuzikaWindow(Adw.ApplicationWindow):
         self._library.show_tab(name)
 
     def open_local_playlist(self, playlist_id: int) -> None:
-        self._nav.push(LocalPlaylistPage(self, playlist_id))
+        self._push_page(LocalPlaylistPage(self, playlist_id))
         if self._split.get_collapsed():
             self._split.set_show_content(True)
 
     def go_back(self) -> None:
         self._nav.pop()
+
+    def _push_page(self, page) -> None:
+        """Open a page that is built for this visit and thrown away after."""
+        self._open_pages.append(page)
+        self._nav.push(page)
+
+    def _release_closed_pages(self, *_args) -> None:
+        """Pages popped or replaced away drop their handlers, which is what
+        lets GTK and Python free them (pages.BasePage.hook)."""
+        closed = False
+        stack = self._nav.get_navigation_stack()
+        open_now = {id(stack.get_item(n)) for n in range(stack.get_n_items())}
+        still = []
+        for page in self._open_pages:
+            if id(page) in open_now:
+                still.append(page)
+            else:
+                page.release()
+                closed = True
+        self._open_pages = still
+        if closed and not self._trim_source:
+            self._trim_source = GLib.timeout_add_seconds(3, self._trim_memory)
+
+    def _trim_memory(self) -> bool:
+        """Hand a closed page's memory back to the system. Without this the C
+        allocator keeps the high-water mark: one big playlist opened once
+        left the process hundreds of MB larger for the rest of its life."""
+        self._trim_source = 0
+        import ctypes
+        import gc
+        gc.collect()
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except (OSError, AttributeError):
+            pass  # not glibc
+        return False
 
     def add_to_playlist(self, tracks: list[dict], suggested_name: str = "",
                         heading: str = "Add to Playlist") -> None:
@@ -632,7 +670,6 @@ class MuzikaWindow(Adw.ApplicationWindow):
         row.set_favourite(self.store.is_favourite(track["id"]))
         current = self.player.current
         row.set_now_playing(bool(current and current["id"] == track["id"]))
-        self._song_rows.append(weakref.ref(row))
         row.connect("play-requested",
                     lambda _r: self.play_tracks(siblings, position, source=source))
         row.connect("favourite-toggled", lambda r: self._on_favourite(r))
@@ -640,17 +677,23 @@ class MuzikaWindow(Adw.ApplicationWindow):
         return row
 
     def _sync_song_rows(self) -> None:
-        """Mark whichever visible rows are the track now playing."""
+        """Mark whichever rows are the track now playing.
+
+        Found by walking the pages: a list of weakrefs went dead with the rows
+        still on screen, because PyGObject drops and re-creates a widget's
+        Python wrapper (and holding them strongly kept every row forever)."""
         current = self.player.current
         current_id = current["id"] if current else None
-        alive = []
-        for ref in self._song_rows:
-            row = ref()
-            if row is None:
-                continue  # widget was destroyed with its page
-            alive.append(ref)
-            row.set_now_playing(row.track["id"] == current_id)
-        self._song_rows = alive
+        todo: list = [*self._pages.values(), *self._open_pages]
+        while todo:
+            widget = todo.pop()
+            if isinstance(widget, SongRow):
+                widget.set_now_playing(widget.track["id"] == current_id)
+                continue
+            child = widget.get_first_child()
+            while child is not None:
+                todo.append(child)
+                child = child.get_next_sibling()
 
     def _on_favourite(self, row: SongRow) -> None:
         desired = row.favourite_button.get_active()
