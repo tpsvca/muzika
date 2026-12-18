@@ -81,6 +81,11 @@ class AudioCache:
     def has(self, video_id: str | None) -> bool:
         return self.path(video_id) is not None
 
+    def busy(self, video_id: str | None) -> bool:
+        """A download of this video is under way."""
+        with self._lock:
+            return bool(video_id) and video_id in self._busy
+
     # ----------------------------------------------------------- fetching
 
     def fetch(self, video_id: str) -> Path:

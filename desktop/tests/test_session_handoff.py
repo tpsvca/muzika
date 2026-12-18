@@ -442,3 +442,118 @@ def test_the_window_picks_up_a_handoff_the_moment_syncthing_delivers_it(isolated
     temp.replace(target)
     assert _spin(lambda: followed == [True], seconds=5.0)
     monitor.cancel()
+
+
+# ------------------------- refused twice: the downloaded file, never a dead URL
+
+class _CountingApi(_Api):
+    def __init__(self, uri: str) -> None:
+        super().__init__(uri)
+        self.calls = 0
+
+    def stream(self, track):
+        self.calls += 1
+        return super().stream(track)
+
+
+class _Cache:
+    """The audio cache's surface. The download finishes when the test says."""
+
+    def __init__(self, file: Path, works: bool = True) -> None:
+        import threading
+        self.file = file
+        self.works = works
+        self.ready = False
+        self.release = threading.Event()
+
+    def path(self, video_id):
+        return self.file if self.ready and video_id else None
+
+    def has(self, video_id):
+        return self.path(video_id) is not None
+
+    def busy(self, _video_id):
+        return not self.release.is_set()
+
+    def want(self, _ids):
+        return None
+
+    def fetch(self, video_id):
+        self.release.wait(10)
+        if not self.works:
+            raise RuntimeError("HTTP Error 403: Forbidden")
+        self.ready = True
+        return self.file
+
+
+def _yt_session() -> None:
+    """Tracks with YouTube-shaped ids: the audio cache ignores anything else."""
+    tracks = [dict(_track(n, duration=30), id=f"vid{n:08d}") for n in range(3)]
+    session.save_queue(tracks, [0, 1, 2], False)
+    session.save_position(tracks[0], 0, 0, 30_000, "none")
+
+
+def _refused_twice(player) -> None:
+    _stale_url_error(player)                    # first: re-resolved, plays again
+    assert _spin(lambda: player._bin.get_state(0)[1] == Gst.State.PLAYING)
+    _stale_url_error(player)                    # second: streaming is over
+
+
+def test_refused_twice_plays_the_download_when_it_lands(isolated, wav, tmp_path):
+    """Seen 2026-12-18: two 403s, the file on disk 4 s later, and silence."""
+    _yt_session()
+    from muzika.player import Player
+    on_disk = tmp_path / "v0.webm"
+    on_disk.write_bytes(Path(wav.removeprefix("file://")).read_bytes())
+    cache = _Cache(on_disk)
+    player = Player(_Api(wav), _Store(), cache=cache)
+    _players.append(player)
+    errors: list = []
+    player.connect("playback-error", lambda _p, message: errors.append(message))
+    _playing_at(player, 2)
+    _refused_twice(player)
+    _spin(lambda: False, seconds=0.5)
+    assert player._bin.get_state(0)[1] != Gst.State.PLAYING
+    assert errors == []                         # waiting, not failed
+
+    cache.release.set()
+    assert _spin(lambda: player._bin.get_state(0)[1] == Gst.State.PLAYING)
+    assert player._bin.get_property("current-uri").endswith("v0.webm")
+    assert player.current["id"] == "vid00000000" and errors == []
+
+
+def test_refused_twice_with_no_download_drops_the_dead_stream(isolated, wav, tmp_path):
+    """Left "loaded", every press of Play set the same refused URL going again."""
+    _yt_session()
+    from muzika.player import Player
+    cache = _Cache(tmp_path / "v0.webm", works=False)
+    api = _CountingApi(wav)
+    player = Player(api, _Store(), cache=cache)
+    _players.append(player)
+    errors: list = []
+    player.connect("playback-error", lambda _p, message: errors.append(message))
+    _playing_at(player, 2)
+    _refused_twice(player)
+    cache.release.set()
+    assert _spin(lambda: bool(errors))
+    assert not player.playing and player.current["id"] == "vid00000000"
+
+    asked = api.calls
+    player.play()                               # a fresh address, not the dead one
+    assert _spin(lambda: player._bin.get_state(0)[1] == Gst.State.PLAYING)
+    assert api.calls == asked + 1
+
+
+def test_refused_twice_without_a_cache_asks_afresh_on_play(isolated, wav):
+    _local_session(position_ms=0)
+    from muzika.player import Player
+    api = _CountingApi(wav)
+    player = Player(api, _Store())
+    _players.append(player)
+    _playing_at(player, 2)
+    _refused_twice(player)
+    assert _spin(lambda: not player.playing)
+    asked = api.calls
+    player.play()
+    assert _spin(lambda: player._bin.get_state(0)[1] == Gst.State.PLAYING)
+    assert api.calls == asked + 1

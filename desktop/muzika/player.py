@@ -88,6 +88,9 @@ class Player(GObject.Object):
         self._resolve_token = 0
         # Which track has already used its one 403 retry.
         self._retried_track: str | None = None
+        # The load (resolve token) that gave up on streaming and waits for
+        # the audio cache's download instead.
+        self._awaiting_download: int | None = None
         # What the user asked for. Querying the pipeline with a zero timeout
         # reports the state it has actually reached, and PLAYING is reached
         # asynchronously - so right after set_state() it still says PAUSED and
@@ -570,6 +573,7 @@ class Player(GObject.Object):
         # this, and then nothing below may start the sound.
         self._intended_playing = True
         self._skip_pending = False
+        self._awaiting_download = None
         self._resolve_token += 1
         token = self._resolve_token
         self._race_download(track, token)
@@ -692,6 +696,17 @@ class Player(GObject.Object):
         if self._cache is None or source is None or self._cache.has(source):
             return
 
+        def failed(exc):
+            log.info("could not download %s: %s", source, exc)
+            if token != self._resolve_token or self._awaiting_download != token:
+                return
+            # Streaming had already been refused: nothing left to try.
+            self._awaiting_download = None
+            at = self._resume_ns
+            self._park(at)
+            self.emit("playback-error",
+                      f"Could not play “{track.get('title', '')}”: YouTube refused it")
+
         def done(_path):
             if token != self._resolve_token:
                 return                      # moved on meanwhile
@@ -703,8 +718,7 @@ class Player(GObject.Object):
                     max(0, (self._pending_seek_ns or 0) - self._offset_ns(self.current))
                 self._load_current(resume)
 
-        tasks.run_async(lambda: self._cache.fetch(source), done,
-                        lambda exc: log.info("could not download %s: %s", source, exc))
+        tasks.run_async(lambda: self._cache.fetch(source), done, failed)
 
     def _check_song_end(self) -> None:
         """A song inside a video ends where the next one starts, which the
@@ -842,6 +856,7 @@ class Player(GObject.Object):
         self._pending_seek_ns = None
         self._skip_pending = False
         self._retried_track = None
+        self._awaiting_download = None
         self._resume_ns = max(0, int(at_ns))
         self.emit("state-changed")
         # Locally only: nothing happened that another device should hear of.
@@ -885,9 +900,29 @@ class Player(GObject.Object):
             self._load_current(start_ns=self._last_position_ns)
             return
 
-        self._intended_playing = False
+        # Refused twice. YouTube refuses streams far more often than yt-dlp's
+        # chunked downloads, and the audio cache usually has one under way
+        # (started with the load): play from disk instead of giving up. Seen
+        # 2026-12-18 - two 403s, then the file arrived 4 s later, unused.
+        source = audio_cache.source_of(track) if track is not None else None
+        if stale and self._cache is not None and source is not None:
+            if self._cache.has(source):
+                log.info("stream refused again; playing %s from disk", source)
+                self._load_current(start_ns=self._last_position_ns)
+                return
+            log.info("stream refused again; waiting for the download of %s", source)
+            self._loading = True
+            self._loaded = False
+            self._resume_ns = self._last_position_ns
+            self._awaiting_download = self._resolve_token
+            self._race_download(track, self._resolve_token)
+            self.emit("state-changed")
+            return
+
+        # Drop the dead stream as well: left "loaded", Play set the same
+        # refused URL going again, and failed again, on every press.
+        self._park(self._last_position_ns)
         self.emit("playback-error", error.message)
-        self.emit("state-changed")
 
     def _on_buffering(self, _bus, message) -> None:
         percent = message.parse_buffering()

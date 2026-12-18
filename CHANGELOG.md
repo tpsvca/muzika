@@ -1,3 +1,16 @@
+## 2026-12-18 — A refused song plays from disk instead of "Forbidden" (v1.18.2)
+
+### Fixed
+- **What**: when YouTube refuses a song's stream twice, the desktop now plays the copy the audio cache is downloading (or already has) instead of stopping. If there is no download either, the song is dropped cleanly, and the next Play asks for a fresh address.
+- **Why**: reported with a screenshot ("trying to play and to shuffle - getting Forbidden"). The log showed two 403s for "I'm A King Bee", then the file finished downloading 4 s later and went unused. After that, every press of Play replayed the same refused URL: the dead stream stayed marked as loaded, so Play only restarted the pipeline.
+- **Details**: `AudioCache.busy()`; `Player._awaiting_download` holds the load that is waiting for the file; a failed download in that state reports "YouTube refused it" and parks the song at its spot.
+
+### Changed (this machine, not the repo)
+- yt-dlp 2026.08.19 → 2026.12.12 and ytmusicapi → 1.12.4 (pip --user). After the update, 3 out of 3 fresh stream links for the same song answered normally.
+
+### Tests
+- Desktop: 208 passed. New tests for refused twice with the download landing later, refused twice with the download failing, and refused twice with no cache. All 3 fail on v1.18.1.
+
 ## 2026-12-16 — Desktop no longer grows to gigabytes (v1.18.1)
 
 ### Fixed
