@@ -1,3 +1,10 @@
+## 2026-12-27 — Song recognition: feasibility and mockups
+
+### Added
+- **What**: `docs/song-recognition-mockups-2026-12-27.html`, with GNOME and Android mockups for recognising a song by sound, what can be reused, the risks and a build order. No app code changed.
+- **Why**: requested: check whether Audile's recognition could be built into Muzika, and show how it could look.
+- **Found**: Shazam limits requests (HTTP 429) and shazamio retries without saying so, so the feature must send one request per tap. Noise and a real microphone are not tested yet.
+
 ## 2026-12-27 — GNOME 51 and Python 3.15 on the desktop
 
 ### Changed
