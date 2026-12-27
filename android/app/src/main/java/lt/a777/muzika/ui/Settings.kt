@@ -306,8 +306,8 @@ fun SettingsScreen(nav: Nav) {
                 supportingContent = {
                     Text(
                         if (Prefs.auddKey.isEmpty())
-                            "Optional. With your own AudD token, Muzika asks AudD straight " +
-                                "away when Shazam is busy. Tap for how to get one."
+                            "Optional. With your own AudD token, Muzika asks AudD " +
+                                "when Shazam is busy. Tap for how to get one."
                         else "Set \u00b7 tap to replace or clear"
                     )
                 },

@@ -21,10 +21,10 @@ DEVICES = {MICROPHONE: None, COMPUTER: "@DEFAULT_MONITOR@"}
 class Recorder:
     """Sound from the microphone, or from whatever this computer is playing."""
 
-    def __init__(self, source: str, seconds: float, on_done, on_error):
+    def __init__(self, source: str, seconds: float, on_error):
         self._want = int(seconds * recognise.RATE) * 2
         self._data = bytearray()
-        self._on_done, self._on_error = on_done, on_error
+        self._on_error = on_error
         self._stopped = False
         Gst.init(None)
         device = DEVICES[source]
@@ -43,9 +43,11 @@ class Recorder:
     def start(self) -> None:
         self._pipe.set_state(Gst.State.PLAYING)
 
-    @property
-    def fraction(self) -> float:
-        return min(1.0, len(self._data) / self._want)
+    def heard(self, seconds: float) -> bytes | None:
+        """Everything so far, once it is that long. None until then."""
+        if len(self._data) < min(int(seconds * recognise.RATE) * 2, self._want):
+            return None
+        return bytes(self._data[:self._want])
 
     def _sample(self, sink) -> Gst.FlowReturn:      # on GStreamer's thread
         sample = sink.emit("pull-sample")
@@ -60,10 +62,7 @@ class Recorder:
 
     def _finish(self) -> bool:
         if not self._stopped:
-            data = bytes(self._data[:self._want])
-            done = self._on_done
             self.stop()
-            done(data)
         return False
 
     def _error(self, _bus, message) -> None:
@@ -82,7 +81,7 @@ class Recorder:
         self._sink.disconnect(self._handler)
         self._bus.disconnect(self._bus_handler)
         self._bus.remove_signal_watch()
-        self._on_done = self._on_error = None
+        self._on_error = None
 
 
 class RecogniseDialog(Adw.Dialog):
@@ -92,7 +91,7 @@ class RecogniseDialog(Adw.Dialog):
         self._recorder: Recorder | None = None
         self._pcm: bytes | None = None
         self._started = 0.0
-        self._ticker = 0
+        self._longer = 0
         self._cancel = threading.Event()
         self._paused_player = False
         self._source = sync_mod.get("recognise_source") or MICROPHONE
@@ -120,15 +119,15 @@ class RecogniseDialog(Adw.Dialog):
         return self._cancel
 
     def _stop_recording(self) -> None:
-        if self._ticker:
-            GLib.source_remove(self._ticker)
-            self._ticker = 0
+        if self._longer:
+            GLib.source_remove(self._longer)
+            self._longer = 0
         if self._recorder is not None:
             self._recorder.stop()
             self._recorder = None
 
     def listen(self) -> None:
-        self._new_attempt()
+        cancel = self._new_attempt()
         self._pcm = None
         # Muzika's own music would be all the microphone hears.
         if self._source == MICROPHONE and self.ctx.player.playing:
@@ -136,36 +135,45 @@ class RecogniseDialog(Adw.Dialog):
             self._paused_player = True
         self._show_listening()
         try:
-            self._recorder = Recorder(self._source, recognise.LISTEN_S, self._heard,
-                                      self._cannot_record)
+            self._recorder = Recorder(self._source, recognise.LISTEN_S, self._cannot_record)
         except GLib.Error as exc:
             self._cannot_record(exc.message)
             return
         self._started = time.monotonic()
         self._recorder.start()
-        self._ticker = GLib.timeout_add(100, self._tick)
+        self._longer = GLib.timeout_add(
+            int((recognise.EARLY_S[-1] + 1) * 1000), self._listening_longer)
+        recorder = self._recorder
 
-    def _tick(self) -> bool:
-        if self._recorder is not None:
-            self._bar.set_fraction(self._recorder.fraction)
-        return GLib.SOURCE_CONTINUE
+        def heard(seconds):
+            while not cancel.wait(0.05):
+                pcm = recorder.heard(seconds)
+                if pcm is not None:
+                    return pcm
+            return None
+
+        def full(pcm):
+            def show():
+                if not cancel.is_set():
+                    self._stop_recording()
+                    self._pcm = pcm
+                    self._show_working("Looking It Up…")
+                return False
+            GLib.idle_add(show)
+
+        self._identify(cancel, lambda key, waiting: recognise.listen(
+            heard, key, cancel, full, waiting))
+
+    def _listening_longer(self) -> bool:
+        self._longer = 0
+        self._hint.set_label("Not sure yet, listening a little longer…")
+        return GLib.SOURCE_REMOVE
 
     def _cannot_record(self, _why: str) -> None:
-        self._stop_recording()
+        self._new_attempt()
         self._message("microphone-sensitivity-muted-symbolic", "Could Not Listen",
                       "Muzika could not open the sound input. Check it in the "
                       "system's Sound settings.", ("Try Again", self.listen))
-
-    def _heard(self, pcm: bytes) -> None:
-        self._stop_recording()
-        self._pcm = pcm
-        if recognise.peak(pcm) < recognise.SILENT_PEAK:
-            where = ("The microphone picked up no sound. It may be muted."
-                     if self._source == MICROPHONE else "Nothing is playing on this computer.")
-            self._message("microphone-sensitivity-muted-symbolic", "Heard Nothing", where,
-                          ("Try Again", self.listen))
-            return
-        self.ask()
 
     # --------------------------------------------------------------- asking
 
@@ -174,6 +182,11 @@ class RecogniseDialog(Adw.Dialog):
         cancel = self._new_attempt()
         pcm = self._pcm
         self._show_working("Looking It Up…")
+        self._identify(cancel, lambda key, waiting: recognise.identify(
+            pcm, key, cancel, waiting))
+
+    def _identify(self, cancel: threading.Event, ask) -> None:
+        """Run `ask(key, waiting)` off the main thread and show what it finds."""
         key = sync_mod.get("audd_key") or ""
         api = self.ctx.api
 
@@ -181,14 +194,22 @@ class RecogniseDialog(Adw.Dialog):
             GLib.idle_add(lambda: (not cancel.is_set() and self._show_working(
                 "Shazam Is Busy", "Trying once more in a moment…"), False)[1])
 
+        def named(hit):
+            """The name at once; finding it on YouTube Music takes a moment more."""
+            if not cancel.is_set():
+                self._stop_recording()
+                self._show_working(hit["title"], hit["artist"])
+            return False
+
         def work():
             recognise.user_waiting.set()
             try:
-                hit = recognise.identify(pcm, key, cancel, waiting)
+                hit = ask(key, waiting)
             finally:
                 recognise.user_waiting.clear()
             if hit is None or cancel.is_set():
                 return hit, None
+            GLib.idle_add(named, hit)
             try:
                 found, _quality = importer.match_row(
                     api, {"title": hit["title"], "artist": hit["artist"], "duration": 0})
@@ -209,7 +230,12 @@ class RecogniseDialog(Adw.Dialog):
 
     def _show_problem(self, exc: Exception) -> None:
         again = ("Ask Again", self.ask)
-        if isinstance(exc, recognise.Busy):
+        if isinstance(exc, recognise.Silent):
+            where = ("The microphone picked up no sound. It may be muted."
+                     if self._source == MICROPHONE else "Nothing is playing on this computer.")
+            self._message("microphone-sensitivity-muted-symbolic", "Heard Nothing", where,
+                          ("Try Again", self.listen))
+        elif isinstance(exc, recognise.Busy):
             has_key = bool(sync_mod.get("audd_key"))
             self._message("content-loading-symbolic", "Shazam Is Busy",
                           "It has had too many requests from this connection. The sound "
@@ -277,11 +303,10 @@ class RecogniseDialog(Adw.Dialog):
         icon.add_css_class("listening")
         box.append(icon)
         box.append(self._label("Listening…", "title-2"))
-        box.append(self._label(
-            "Let the music play for 12 seconds" if self._source == MICROPHONE
-            else "Hears whatever this computer is playing", "dim-label"))
-        self._bar = Gtk.ProgressBar()
-        box.append(self._bar)
+        self._hint = self._label(
+            "Usually takes a few seconds" if self._source == MICROPHONE
+            else "Hears whatever this computer is playing", "dim-label")
+        box.append(self._hint)
         self._slot.set_child(box)
 
     def _on_source(self, button: Gtk.ToggleButton, name: str) -> None:

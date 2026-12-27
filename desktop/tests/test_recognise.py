@@ -73,6 +73,57 @@ def test_closing_the_dialog_stops_the_second_request(services):
     assert services.asked == ["shazam"]
 
 
+LOUD = array.array("h", [900, -900]).tobytes()
+
+
+def _listen(services, key="", loud=LOUD, **kwargs):
+    """What was recorded when each question was asked, in seconds."""
+    lengths = []
+
+    def heard(seconds):
+        lengths.append(seconds)
+        return loud * (seconds * recognise.RATE // 2)
+    return lengths, lambda: recognise.listen(heard, key, **kwargs)
+
+
+def test_a_song_named_early_ends_the_listening(services):
+    services.answers["shazam"] = [HIT]
+    lengths, run = _listen(services)
+    assert run() == HIT
+    assert lengths == [3] and services.asked == ["shazam"]
+
+
+def test_not_named_early_listens_on_and_asks_three_times_at_most(services):
+    services.answers["shazam"] = [None, None, None]
+    full = []
+    lengths, run = _listen(services, "key", on_full=full.append)
+    assert run() is None
+    assert lengths == [3, 6, 12] and services.asked == ["shazam"] * 3
+    assert len(full[0]) == 12 * recognise.RATE * 2
+
+
+def test_busy_early_leaves_shazam_alone_until_the_end(services):
+    services.answers.update(shazam=[recognise.Busy()], audd=[AUDD_HIT])
+    lengths, run = _listen(services, "key")
+    assert run() == AUDD_HIT
+    assert lengths == [3, 12] and services.asked == ["shazam", "audd"]
+    services.asked.clear()
+    services.answers["shazam"] = [recognise.Busy(), HIT]
+    assert _listen(services)[1]() == HIT
+    assert services.asked == ["shazam", "shazam"]
+
+
+def test_silence_asks_nobody(services):
+    with pytest.raises(recognise.Silent):
+        _listen(services, "key", loud=bytes(4))[1]()
+    assert services.asked == []
+
+
+def test_cancelled_while_listening(services):
+    assert recognise.listen(lambda _s: None) is None
+    assert services.asked == []
+
+
 def test_offline_is_not_busy(services):
     services.answers["shazam"] = [recognise.Offline()]
     with pytest.raises(recognise.Offline):

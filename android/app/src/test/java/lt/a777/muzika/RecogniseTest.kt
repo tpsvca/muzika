@@ -51,6 +51,47 @@ class RecogniseTest {
         assertEquals(listOf("shazam", "waiting", "shazam"), asked)
     }
 
+    /** Seconds recorded each time somebody was about to be asked. */
+    private val lengths = mutableListOf<Int>()
+
+    private fun listen(key: String, vararg shazam: Any?, audd: Any? = null, loud: Short = 900,
+                       tookMs: Long = 9_000): Hit? =
+        runBlocking {
+            val answers = shazam.toMutableList()
+            var clock = 0L
+            fun give(answer: Any?): Hit? { if (answer is Exception) throw answer; return answer as Hit? }
+            Recognise.listen(
+                heard = { s -> lengths += s; ShortArray(s * Recognise.RATE) { loud } }, key = key,
+                onWaiting = { asked += "waiting" },
+                shazam = { asked += "shazam"; give(answers.removeAt(0)) },
+                audd = { _, _ -> asked += "audd"; give(audd) },
+                now = { clock.also { clock += tookMs } })
+        }
+
+    @Test fun `a song named early ends the listening`() {
+        assertEquals(hit, listen("key", hit))
+        assertEquals(listOf(3), lengths); assertEquals(listOf("shazam"), asked)
+    }
+
+    @Test fun `not named early listens on and asks three times at most`() {
+        assertNull(listen("key", null, null, null))
+        assertEquals(listOf(3, 6, 12), lengths); assertEquals(List(3) { "shazam" }, asked)
+    }
+
+    @Test fun `busy early leaves shazam alone until the end`() {
+        assertEquals(hit, listen("key", Recognise.Busy(), audd = hit))
+        assertEquals(listOf(3, 12), lengths); assertEquals(listOf("shazam", "audd"), asked)
+        asked.clear()
+        // The rest of the listening was wait enough.
+        assertEquals(hit, listen("", Recognise.Busy(), hit))
+        assertEquals(listOf("shazam", "shazam"), asked)
+    }
+
+    @Test fun `silence asks nobody`() {
+        try { listen("key", loud = 0); fail() } catch (_: Recognise.Silent) {}
+        assertEquals(emptyList<String>(), asked)
+    }
+
     @Test fun `closing the sheet stops the second request`() = runBlocking {
         withTimeoutOrNull(300) {
             async { Recognise.identify(ShortArray(0), "",

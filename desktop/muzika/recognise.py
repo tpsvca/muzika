@@ -1,13 +1,15 @@
-"""What song is this? Twelve seconds of sound in, a title and artist out.
+"""What song is this? A few seconds of sound in, a title and artist out.
 
-Shazam is asked once. It has no public service for this and answers 429 when
+Shazam is asked while the recording goes on: after 3 s, which is enough for
+most songs it knows, then after 6 s, then with all 12 s. The first answer ends
+it, so a tap costs one request as a rule and three at most. Shazam has no public service for this and answers 429 when
 asked too often from one connection, so a request is never repeated behind the
 user's back - shazamio's own client retries a refused request several times
 over, which is why only its fingerprint is used here and the request is ours.
 
-When Shazam is busy, AudD is asked instead - if the user has put their own
-AudD key in Settings. Without a key the same recording goes to Shazam once
-more after a short wait. Shazam gets a fingerprint; AudD gets the recording,
+Once Shazam is busy it is not asked early again. The full recording goes to
+AudD - if the user has put their own AudD key in Settings - or without a key
+to Shazam once more, at least 8 s after it refused. Shazam gets a fingerprint; AudD gets the recording,
 which is why it is off until a key is there.
 """
 
@@ -28,7 +30,8 @@ import requests
 log = logging.getLogger(__name__)
 
 RATE = 16000
-LISTEN_S = 12                 # what Shazam's own clients send
+LISTEN_S = 12                 # the longest it listens
+EARLY_S = (3, 6)              # when Shazam is asked before that
 RETRY_AFTER_S = 8             # before asking a busy Shazam the second time
 TIMEOUT_S = 12
 #: Quieter than this at its loudest is a muted microphone or nothing playing.
@@ -49,6 +52,10 @@ class Busy(RuntimeError):
 
 class Offline(RuntimeError):
     """No answer at all."""
+
+
+class Silent(RuntimeError):
+    """Nothing was heard, so nobody was asked."""
 
 
 class NotInstalled(RuntimeError):
@@ -182,23 +189,66 @@ def check_key(key: str) -> None:
 # ---------------------------------------------------------------- the rules
 
 def identify(pcm: bytes, key: str = "", cancelled: threading.Event | None = None,
-             on_waiting=None) -> dict | None:
-    """Shazam once; when it is busy, AudD with a key, or Shazam once more."""
+             on_waiting=None, busy_at: float | None = None) -> dict | None:
+    """Shazam once; when it is busy, AudD with a key, or Shazam once more.
+
+    `busy_at`: when (time.monotonic) Shazam already refused this recording.
+    """
     cancelled = cancelled or threading.Event()
-    try:
-        return shazam(pcm)
-    except NotInstalled:
-        if not key:
-            raise
-        return audd(pcm, key)
-    except Busy:
-        if key:
+    if busy_at is None:
+        try:
+            return shazam(pcm)
+        except NotInstalled:
+            if not key:
+                raise
             return audd(pcm, key)
-    if on_waiting:
-        on_waiting()
-    if cancelled.wait(RETRY_AFTER_S):
-        return None
+        except Busy:
+            busy_at = time.monotonic()
+    if key:
+        return audd(pcm, key)
+    wait = busy_at + RETRY_AFTER_S - time.monotonic()
+    if wait > 0:
+        if on_waiting:
+            on_waiting()
+        if cancelled.wait(wait):
+            return None
     return shazam(pcm)
+
+
+def listen(heard, key: str = "", cancelled: threading.Event | None = None,
+           on_full=None, on_waiting=None) -> dict | None:
+    """Name the song while it is still being recorded.
+
+    `heard(seconds)` waits until that much is recorded and returns everything
+    so far, or None when cancelled. `on_full(pcm)` gets the whole recording,
+    if it came to that.
+    """
+    busy_at = None
+    for seconds in EARLY_S:
+        pcm = heard(seconds)
+        if pcm is None:
+            return None
+        if len(pcm) >= LISTEN_S * RATE * 2:
+            break                       # a slow answer; the full recording is next
+        if peak(pcm) < SILENT_PEAK:
+            continue
+        try:
+            hit = shazam(pcm)
+        except Busy:
+            busy_at = time.monotonic()
+            break
+        except (Offline, NotInstalled):
+            break                       # it may be back by the end
+        if hit:
+            return hit
+    pcm = heard(LISTEN_S)
+    if pcm is None:
+        return None
+    if on_full:
+        on_full(pcm)
+    if peak(pcm) < SILENT_PEAK:
+        raise Silent("Nothing was heard")
+    return identify(pcm, key, cancelled, on_waiting, busy_at)
 
 
 def give_way(limit_s: float = 60) -> None:

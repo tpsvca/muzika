@@ -1,3 +1,14 @@
+## 2026-12-27 — Songs are named after about 3 seconds instead of 12 (not released yet)
+
+### Changed
+- **What**: Shazam is asked while the recording goes on, after 3 s, 6 s and 12 s, and listening stops at the first answer. The name is shown at once, while the song is still being looked up on YouTube Music.
+- **Why**: requested; a song often cannot be heard for 12 seconds.
+- **Measured** (cached songs with simulated room noise): of 15 songs Shazam knew, 11 were named from 3 s and the other 4 only from the full 12 s (nothing between 5 and 11 s helped, 2 s was never enough). Desktop, live: name on screen 3.4 s after opening, buttons after 4.3 s.
+- **Busy Shazam**: after a refusal it is not asked early again. AudD, or Shazam once more without a token, gets the full 12 s recording. A tap costs three Shazam requests at most.
+
+### Tests
+- Desktop 231 and Android 165 passed (the live Shazam probe is skipped by default). Emulator: named from 3 s (Android 15), busy and "Ask again" (Android 14). Not tested: a real microphone in a room.
+
 ## 2026-12-27 — Recognise a song: Shazam, with AudD as the backup (v1.19.0)
 
 ### Added

@@ -19,15 +19,19 @@ import java.util.concurrent.TimeUnit
 /**
  * What song is this? The desktop's `recognise.py`, rule for rule.
  *
- * Shazam is asked once. It has no public service for this and refuses (429) a
- * connection that asks too often, so nothing is repeated unasked. When it is
- * busy, AudD is asked instead if the user has put their own key in Settings;
- * without a key the same recording goes to Shazam once more after a wait.
+ * Shazam is asked while the recording goes on: after 3 s, then 6 s, then with
+ * all 12 s. The first answer ends it, so a tap costs one request as a rule and
+ * three at most; Shazam has no public service for this and refuses (429) a
+ * connection that asks too often. Once it is busy the full recording goes to
+ * AudD if the user has put their own key in Settings, or without a key to
+ * Shazam once more, at least 8 s after it refused.
  * Shazam gets a fingerprint, AudD gets the recording.
  */
 object Recognise {
     const val RATE = ShazamSignature.RATE
+    /** The longest it listens, and when Shazam is asked before that. */
     const val LISTEN_S = 12
+    val EARLY_S = listOf(3, 6)
     const val RETRY_AFTER_MS = 8_000L
     const val AUDD_DASHBOARD = "https://dashboard.audd.io/"
     const val AUDD_PRICES = "https://audd.io/"
@@ -45,6 +49,8 @@ object Recognise {
     class Busy(message: String = "Shazam is busy") : IOException(message)
     /** No answer at all. */
     class Offline(message: String = "No connection") : IOException(message)
+    /** Nothing was heard, so nobody was asked. */
+    class Silent : IOException("Nothing was heard")
     /** AudD refused: a wrong key, or its requests used up. Worded for the user. */
     class AuddError(message: String) : IOException(message)
 
@@ -64,15 +70,57 @@ object Recognise {
         onWaiting: () -> Unit = {},
         shazam: suspend (ShortArray) -> Hit? = ::shazam,
         audd: suspend (ShortArray, String) -> Hit? = ::audd,
+        /** When ([now]) Shazam already refused this recording. */
+        busyAt: Long? = null,
+        now: () -> Long = { System.nanoTime() / 1_000_000 },
     ): Hit? {
-        try {
+        val refused = busyAt ?: try {
             return shazam(samples)
         } catch (e: Busy) {
-            if (key.isNotEmpty()) return audd(samples, key)
+            now()
         }
-        onWaiting()
-        delay(RETRY_AFTER_MS)
+        if (key.isNotEmpty()) return audd(samples, key)
+        val wait = refused + RETRY_AFTER_MS - now()
+        if (wait > 0) {
+            onWaiting()
+            delay(wait)
+        }
         return shazam(samples)
+    }
+
+    /**
+     * Name the song while it is still being recorded. [heard] waits until that
+     * many seconds are recorded and returns everything so far; [onFull] gets
+     * the whole recording, if it came to that.
+     */
+    suspend fun listen(
+        heard: suspend (Int) -> ShortArray,
+        key: String,
+        onFull: (ShortArray) -> Unit = {},
+        onWaiting: () -> Unit = {},
+        shazam: suspend (ShortArray) -> Hit? = ::shazam,
+        audd: suspend (ShortArray, String) -> Hit? = ::audd,
+        now: () -> Long = { System.nanoTime() / 1_000_000 },
+    ): Hit? {
+        var busyAt: Long? = null
+        for (seconds in EARLY_S) {
+            val sofar = heard(seconds)
+            // A slow answer; the full recording is next.
+            if (sofar.size >= LISTEN_S * RATE) break
+            if (peak(sofar) < SILENT_PEAK) continue
+            try {
+                shazam(sofar)?.let { return it }
+            } catch (e: Busy) {
+                busyAt = now()
+                break
+            } catch (e: Offline) {
+                break                   // it may be back by the end
+            }
+        }
+        val all = heard(LISTEN_S)
+        onFull(all)
+        if (peak(all) < SILENT_PEAK) throw Silent()
+        return identify(all, key, onWaiting, shazam, audd, busyAt, now)
     }
 
     fun peak(samples: ShortArray): Int = samples.maxOfOrNull { kotlin.math.abs(it.toInt()) } ?: 0

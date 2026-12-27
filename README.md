@@ -66,8 +66,8 @@ back sensibly to its folder structure.
   cut: the songs stream from the original video, gaplessly.
 - **Recognise a song** — the big Identify button on Android (also a home-screen
   widget, a quick settings tile and a launcher shortcut), the microphone beside
-  Search or Ctrl+I on the desktop. Muzika listens for 12 seconds, names the
-  song and plays it, from the start or from the moment you are hearing. The
+  Search or Ctrl+I on the desktop. Muzika names most songs after about
+  3 seconds of listening (12 at most) and plays them, from the start or from the moment you are hearing. The
   desktop can also listen to whatever the computer itself is playing. See
   [Recognising songs](#recognising-songs).
 - **Import from Spotify** — on Android, Share a Spotify playlist or album and
@@ -98,12 +98,13 @@ back sensibly to its folder structure.
 
 ## Recognising songs
 
-Shazam is asked first. It needs no account and gets a fingerprint of the sound,
-never the recording. It has no official public service for this, so it can
+Shazam is asked first, while Muzika is still listening: after 3 seconds, after
+6, and with the full 12 if needed. Listening stops at the first answer. Shazam
+needs no account and gets a fingerprint of the sound, never the recording. It has no official public service for this, so it can
 refuse for a while when asked too often, or stop working one day.
 
 **Optional backup: AudD.** With your own AudD token, Muzika asks
-[AudD](https://audd.io/) straight away whenever Shazam is busy. AudD is sent the
+[AudD](https://audd.io/) whenever Shazam is busy. AudD is sent the
 12-second recording itself, so it is off until you add a token. To get one:
 
 1. Sign up at [dashboard.audd.io](https://dashboard.audd.io/). No card is needed.
@@ -113,8 +114,8 @@ refuse for a while when asked too often, or stop working one day.
 
 The same token works on all your devices, but it is not synced: add it on each.
 AudD gives 300 free requests in the first 14 days, then charges from $5 a month
-for 1,000 (December 2026). Without a token, a busy Shazam is asked once more
-after 8 seconds, and after that you can ask again with the same recording.
+for 1,000 (December 2026). Without a token, a busy Shazam is asked once more at
+the end, and after that you can ask again with the same recording.
 
 The fingerprint code is ported from [SongRec](https://github.com/marin-m/SongRec)
 by way of [Audile](https://github.com/AudileTeam/Audile), both GPL-3.0.

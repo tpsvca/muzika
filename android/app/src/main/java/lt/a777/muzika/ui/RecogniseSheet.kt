@@ -33,7 +33,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import lt.a777.muzika.data.Prefs
@@ -53,7 +57,7 @@ object Recogniser {
     sealed interface State {
         data object NeedsMicrophone : State
         data object Listening : State
-        data class Working(val waiting: Boolean = false) : State
+        data class Working(val waiting: Boolean = false, val hit: Recognise.Hit? = null) : State
         data class Found(val hit: Recognise.Hit, val track: Track?) : State
         data object NoMatch : State
         data object Silent : State
@@ -65,7 +69,8 @@ object Recogniser {
         private set
     var state by mutableStateOf<State>(State.Listening)
         private set
-    var progress by mutableFloatStateOf(0f)
+    /** Not named early, so listening on. */
+    var longer by mutableStateOf(false)
         private set
     /** Bumped when a song joins the recognised list, for the Search tab. */
     var version by mutableIntStateOf(0)
@@ -98,21 +103,40 @@ object Recogniser {
         samples = null
         // Muzika's own music would be all the microphone hears.
         if (MuzikaPlayer.isPlaying) { MuzikaPlayer.pause(); pausedPlayer = true }
-        progress = 0f
+        longer = false
         state = State.Listening
         job = scope.launch {
-            val heard = try {
-                withContext(Dispatchers.IO) { record { progress = it } }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.w(TAG, "could not record", e)
-                state = State.NoMicrophone
-                return@launch
+            val count = MutableStateFlow(0)
+            val sound = ShortArray(Recognise.RATE * Recognise.LISTEN_S)
+            answer {
+                coroutineScope {
+                    val recording = launch(Dispatchers.IO) {
+                        try {
+                            record(sound) { count.value = it }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            throw NoMicrophone(e)
+                        }
+                    }
+                    val hinting = launch {
+                        delay((Recognise.EARLY_S.last() + 1) * 1000L)
+                        longer = true
+                    }
+                    withContext(Dispatchers.IO) {
+                        Recognise.listen(
+                            heard = { seconds ->
+                                sound.copyOf(count.first { it >= seconds * Recognise.RATE })
+                            },
+                            key = Prefs.auddKey,
+                            onFull = { samples = it; scope.launch {
+                                if (state is State.Listening) state = State.Working()
+                            } },
+                            onWaiting = ::waiting,
+                        )
+                    }.also { recording.cancel(); hinting.cancel() }
+                }
             }
-            samples = heard
-            if (Recognise.peak(heard) < Recognise.SILENT_PEAK) state = State.Silent
-            else ask(heard)
         }
     }
 
@@ -125,13 +149,27 @@ object Recogniser {
 
     private suspend fun ask(heard: ShortArray) {
         state = State.Working()
-        state = try {
-            val hit = withContext(Dispatchers.IO) {
-                Recognise.identify(heard, Prefs.auddKey,
-                    onWaiting = { scope.launch { if (state is State.Working) state = State.Working(true) } })
+        answer {
+            withContext(Dispatchers.IO) {
+                Recognise.identify(heard, Prefs.auddKey, onWaiting = ::waiting)
             }
+        }
+    }
+
+    private fun waiting() {
+        scope.launch { if (state is State.Working) state = State.Working(waiting = true) }
+    }
+
+    private class NoMicrophone(cause: Exception) : Exception(cause)
+
+    /** Show what [ask] finds, or why it did not. */
+    private suspend fun answer(ask: suspend () -> Recognise.Hit?) {
+        state = try {
+            val hit = ask()
             if (hit == null) State.NoMatch
             else {
+                // The name at once; finding it on YouTube Music takes a moment more.
+                state = State.Working(hit = hit)
                 val track = withContext(Dispatchers.IO) {
                     runCatching {
                         SpotifyImport.matchRow(SpotifyImport.youtubeMusic,
@@ -143,6 +181,11 @@ object Recogniser {
             }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: NoMicrophone) {
+            android.util.Log.w(TAG, "could not record", e.cause)
+            State.NoMicrophone
+        } catch (e: Recognise.Silent) {
+            State.Silent
         } catch (e: Exception) {
             android.util.Log.i(TAG, "not recognised: ${e.message}")
             State.Failed(e)
@@ -161,7 +204,7 @@ object Recogniser {
     }
 
     @SuppressLint("MissingPermission")      // the sheet asks before listen()
-    private suspend fun record(onProgress: (Float) -> Unit): ShortArray {
+    private suspend fun record(heard: ShortArray, onHeard: (Int) -> Unit) {
         val smallest = AudioRecord.getMinBufferSize(
             Recognise.RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val recorder = AudioRecord(
@@ -169,7 +212,6 @@ object Recogniser {
             AudioFormat.ENCODING_PCM_16BIT, maxOf(smallest, Recognise.RATE))
         try {
             check(recorder.state == AudioRecord.STATE_INITIALIZED) { "no microphone" }
-            val heard = ShortArray(Recognise.RATE * Recognise.LISTEN_S)
             recorder.startRecording()
             startedAt = SystemClock.elapsedRealtime()
             var at = 0
@@ -178,9 +220,8 @@ object Recogniser {
                 val read = recorder.read(heard, at, minOf(1600, heard.size - at))
                 check(read > 0) { "the microphone stopped ($read)" }
                 at += read
-                onProgress(at.toFloat() / heard.size)
+                onHeard(at)
             }
-            return heard
         } finally {
             runCatching { recorder.stop() }
             recorder.release()
@@ -236,14 +277,14 @@ fun RecogniseSheet(nav: Nav, onSearch: (String) -> Unit) {
                 Recogniser.State.Listening -> {
                     ListeningMark()
                     Title("Listening…")
-                    Detail("Hold the phone near the music")
-                    LinearProgressIndicator(progress = { Recogniser.progress },
-                        modifier = Modifier.fillMaxWidth(), drawStopIndicator = {})
+                    Detail(if (Recogniser.longer) "Not sure yet, listening a little longer…"
+                        else "Hold the phone near the music")
                     FilledTonalButton(onClick = { Recogniser.close() }) { Text("Cancel") }
                 }
                 is Recogniser.State.Working -> {
                     CircularProgressIndicator(Modifier.padding(24.dp).size(56.dp))
-                    Title(if (state.waiting) "Shazam is busy" else "Looking it up…")
+                    Title(state.hit?.title ?: if (state.waiting) "Shazam is busy" else "Looking it up…")
+                    state.hit?.let { Detail(it.artist) }
                     if (state.waiting) Detail("Trying once more in a moment…")
                     FilledTonalButton(onClick = { Recogniser.close() }) { Text("Cancel") }
                 }

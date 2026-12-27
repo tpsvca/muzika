@@ -220,7 +220,7 @@ class SettingsDialog(Adw.PreferencesDialog):
         group = Adw.PreferencesGroup()
         group.set_title("Backup when Shazam is busy (optional)")
         group.set_description(
-            "With your own AudD token, Muzika asks AudD straight away whenever "
+            "With your own AudD token, Muzika asks AudD whenever "
             "Shazam refuses. AudD is sent the 12-second recording itself. The "
             "token stays on this computer and is not synced.")
         self._audd_row = Adw.PasswordEntryRow()
