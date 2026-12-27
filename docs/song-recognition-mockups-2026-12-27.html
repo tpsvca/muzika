@@ -2,7 +2,7 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Muzika song recognition</title>
-<meta name="claude:search" content="Mockups and a feasibility summary for adding song recognition, like Audile or Shazam, to the Muzika music player. Shows GNOME desktop windows and Android phone screens for listening, a match, no match and history, then what can be reused, the risks and the build order.">
+<meta name="claude:search" content="Mockups and a feasibility summary for adding song recognition, like Audile or Shazam, to the Muzika music player. Shows GNOME desktop windows and Android phone screens for listening, a match, no match and history, a large Identify button, a home screen widget, then what can be reused, the risks and the build order.">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
 <style>
 :root{color-scheme:light dark;
@@ -49,19 +49,26 @@ svg.f{fill:currentColor;stroke:none}
 .two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:36px}
 .hero{display:grid;grid-template-columns:minmax(0,1fr) 250px;gap:36px;align-items:end;margin-top:32px}
 /* phone */
-.phones{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:36px 28px;margin-top:28px}.phones figure{max-width:290px;width:100%;margin-inline:auto}
+.phones{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:36px 28px;margin-top:28px}.phones figure{max-width:290px;width:100%;margin-inline:auto}
 .ph{background:var(--m);color:var(--mi);border-radius:34px;border:7px solid #1b1c1e;height:520px;overflow:hidden;position:relative;display:flex;flex-direction:column;font:14px/1.35 Roboto,Inter,sans-serif;box-shadow:0 14px 34px #0004;text-align:left}
 .st{display:flex;justify-content:space-between;padding:9px 20px 6px;font-size:13px}
 .fld{margin:6px 12px;border:2px solid var(--mp);border-radius:28px;padding:9px 8px 9px 14px;display:flex;gap:10px;align-items:center;color:var(--md)}
 .mic{width:34px;height:34px;border-radius:50%;background:var(--mp);color:var(--mo);display:grid;place-items:center;flex:none;margin-left:auto}
 .pp{padding:8px 16px}.pp h4{font-size:17px;margin:8px 0 6px}
 .ph .row{padding:7px 0;border:0}.ph .row small,.ph .md{color:var(--md)}
-.nav{margin-top:auto;background:var(--mc);display:grid;grid-template-columns:repeat(4,1fr);text-align:center;font-size:13px;padding:8px 4px 14px}.nav div{display:grid;justify-items:center;gap:3px}.nav i{padding:4px 14px;border-radius:20px;display:grid}.nav .on i{background:var(--ms)}
+.nav{margin-top:auto;background:var(--mc);display:grid;grid-template-columns:repeat(5,1fr);align-items:end;text-align:center;font-size:13px;padding:8px 4px 14px}.nav .id{font-weight:700;color:var(--mp)}.nav .id i{width:54px;height:54px;padding:0;border-radius:50%;background:var(--mp);color:var(--mo);place-items:center}.nav .id svg{width:27px;height:27px}.nav div{display:grid;justify-items:center;gap:3px}.nav i{padding:4px 12px;border-radius:20px;display:grid}.nav .on i{background:var(--ms)}
 .sheet{margin-top:auto;background:var(--mc);border-radius:26px 26px 0 0;padding:10px 16px 26px;text-align:center}.sheet::before{content:"";display:block;width:34px;height:4px;border-radius:4px;background:var(--md);margin:0 auto 14px;opacity:.6}
 .ph .pulse{background:var(--mp);color:var(--mo)}.ph .pulse::before,.ph .pulse::after{border-color:var(--mp)}
 .chip{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--md);border-radius:9px;padding:6px 11px}.chip.on{background:var(--ms);border-color:transparent}
 .ph .pill{background:var(--ms)}.ph .pill.s{background:var(--mp);color:var(--mo)}
 .qs{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:8px 12px}.qs div{background:var(--mc);border-radius:20px;padding:13px 12px;display:flex;gap:9px;align-items:center}.qs .on{background:var(--mp);color:var(--mo);font-weight:600}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:8px}.tiles div{background:var(--mc);border-radius:10px;display:flex;gap:8px;align-items:center;overflow:hidden;font-size:13px}.tiles .art{border-radius:0;width:42px;height:42px}
+.mix{display:grid;grid-template-columns:1fr 1fr;gap:10px}.mix .art{width:100%;height:92px;border-radius:12px}
+.mix .art::after{inset:0;margin:auto;width:42px;height:42px}
+.mini{margin:auto 8px 6px;background:var(--mc);border-radius:14px;padding:8px;display:flex;gap:10px;align-items:center}.mini span{flex:1}.mini small{display:block;color:var(--md)}.mini+.nav{margin-top:0}
+.home{background:light-dark(#b9cfd8,#1d2c33)}.wd{margin:12px 14px;background:var(--mc);border-radius:26px;padding:12px;display:flex;gap:12px;align-items:center}.wd b{font-size:16px;display:block}.wd span{flex:1}
+.wm{width:56px;height:56px;border-radius:50%;background:var(--mp);color:var(--mo);display:grid;place-items:center;flex:none}.wm svg{width:28px;height:28px}
+.apps{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;padding:12px 18px;justify-items:center;align-items:center}.apps i{width:46px;height:46px;border-radius:50%;background:light-dark(#fff9,#ffffff24)}.apps .wm{width:52px;height:52px}
 /* text */
 .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:28px;margin-top:24px}.facts strong{display:block;font-size:34px;line-height:1.1;color:var(--hot);letter-spacing:-.02em;margin-bottom:6px}
 .soft{background:var(--soft)}ol,ul{padding-left:22px;margin:0;max-width:72ch}li{margin-bottom:10px}
@@ -120,9 +127,12 @@ table{border-collapse:collapse;width:100%;margin-top:18px}th,td{text-align:left;
 <figcaption><b>Service busy</b>This happened in testing, so it needs its own message.</figcaption></figure>
 </div></div></section>
 
-<section class="band soft"><div class="in"><h2>Android</h2><p>The same steps in the phone's own style, plus a quick settings tile, so a song can be caught before it ends.</p>
+<section class="band soft"><div class="in"><h2>Android</h2><p>A large Identify button sits in the middle of the bottom bar on every tab. A home screen widget and a quick settings tile start listening from outside the app.</p>
 <div class="phones">
-<figure><div class="ph"><div class="st"><span>07:52</span><span>▮</span></div><div class="fld"><svg class="i"><use href="#s"/></svg>Songs, albums…<span class="mic"><svg class="i"><use href="#mic"/></svg></span></div><div class="pp"><h4>Recognised</h4><div data-rows></div></div><div class="nav" data-nav></div></div><figcaption><b>Search</b>Microphone inside the search field.</figcaption></figure>
+<figure><div class="ph"><div class="st"><span>07:52</span><span>▮</span></div><div class="pp"><h4 style="font-size:20px">Good morning</h4><div class="tiles"><div><i class="art a4"></i>Liked songs</div><div><i class="art a2"></i>Recent</div></div><h4>Made for you</h4><div class="mix"><div><div class="art a3"></div>Blues radio</div><div><div class="art a1"></div>Rock radio</div></div></div>
+<div class="mini"><div class="art a2"></div><span>Silent Night<small>Lucía</small></span><svg class="i f"><use href="#p"/></svg></div><div class="nav" data-nav="Home"></div></div><figcaption><b>Identify button</b>One tap from any tab. Home, Explore, Search and Library stay where they are, and the mini player is not covered.</figcaption></figure>
+<figure><div class="ph home"><div class="st"><span>07:52</span><span>▮</span></div><div class="wd"><div class="wm"><svg class="i"><use href="#mic"/></svg></div><span><b>What song is this?</b><small class="md">Tap to listen</small></span></div><div class="apps"><i></i><i></i><i></i><i></i><div class="wm"><svg class="i"><use href="#mic"/></svg></div><i></i><i></i><i></i></div></div><figcaption><b>Home screen widget</b>One tap opens Muzika already listening. It can be wide, or shrink to a single round button. The current player widget stays separate.</figcaption></figure>
+<figure><div class="ph"><div class="st"><span>07:52</span><span>▮</span></div><div class="fld"><svg class="i"><use href="#s"/></svg>Songs, albums…<span class="mic"><svg class="i"><use href="#mic"/></svg></span></div><div class="pp"><h4>Recognised</h4><div data-rows></div></div><div class="nav" data-nav="Search"></div></div><figcaption><b>Search</b>The microphone in the search field stays as a second way in.</figcaption></figure>
 <figure><div class="ph"><div class="st"><span>07:52</span><span>▮</span></div><div class="sheet"><div class="art cov a1"></div><div class="big">Thickfreakness</div><div class="md">The Black Keys</div><div class="btns"><span class="pill s"><svg class="i f"><use href="#p"/></svg>Play</span><span class="pill">Play from here</span></div><div class="btns"><span class="chip"><svg class="i"><use href="#st"/></svg>Like</span><span class="chip"><svg class="i"><use href="#pl"/></svg>Playlist</span></div></div></div><figcaption><b>Match</b>Play, like or save without leaving the sheet.</figcaption></figure>
 <figure><div class="ph"><div class="st"><span>07:52</span><span>▮</span></div><div class="qs"><div><svg class="i"><use href="#w"/></svg>Wi-Fi</div><div class="on"><svg class="i"><use href="#mic"/></svg>What song?</div><div><svg class="i"><use href="#pc"/></svg>Cast</div><div><svg class="i"><use href="#e"/></svg>Location</div></div><div class="pp md">Tap once from any app. Muzika opens already listening.</div></div><figcaption><b>Quick settings tile</b>Swipe down, one tap.</figcaption></figure>
 </div></div></section>
@@ -146,7 +156,7 @@ table{border-collapse:collapse;width:100%;margin-top:18px}th,td{text-align:left;
 <li><b>Privacy.</b> Only the fingerprint is sent. The recording stays on the device and is deleted after the answer.</li></ul></div>
 <div><h2>Suggested order</h2><ol>
 <li><b>Desktop first.</b> Button, dialog, both sound sources, and a real-room test.</li>
-<li><b>Android with microphone.</b> Fingerprint in Kotlin, checked against the desktop's output, then the sheet.</li>
+<li><b>Android with microphone.</b> Fingerprint in Kotlin, checked against the desktop's output, then the sheet, the Identify button and the widget.</li>
 <li><b>Tile and synced history.</b> Songs recognised on the phone show up on the desktop.</li>
 <li><b>“This phone” sound.</b> Last, because of the system prompt each time.</li></ol>
 <p style="margin-top:16px">I would leave out Audile's background auto-recognition. It uses battery and would hit the request limit.</p></div></div></section>
@@ -154,6 +164,7 @@ table{border-collapse:collapse;width:100%;margin-top:18px}th,td{text-align:left;
 const ic=n=>`<svg class="i"><use href="#${n}"/></svg>`,all=(q,h)=>document.querySelectorAll(q).forEach(e=>e.innerHTML=h);
 const tabs=[['h','Home'],['e','Explore'],['s','Search'],['l','Library']];
 all('[data-side]','<b>Muzika</b>'+tabs.map(([i,t])=>`<div class="${t=='Search'?'on':''}">${ic(i)}${t}</div>`).join(''));
-all('[data-nav]',tabs.map(([i,t])=>`<div class="${t=='Search'?'on':''}"><i>${ic(i)}</i>${t}</div>`).join(''));
+const nav=[...tabs.slice(0,2),['mic','Identify'],...tabs.slice(2)];
+document.querySelectorAll('[data-nav]').forEach(e=>e.innerHTML=nav.map(([i,t])=>`<div class="${t=='Identify'?'id':t==e.dataset.nav?'on':''}"><i>${ic(i)}</i>${t}</div>`).join(''));
 all('[data-rows]',[['a1','Thickfreakness','The Black Keys · today'],['a2','Silent Night','Lucía · yesterday'],['a3','Swingle Jingle','Lionel Hampton · 24 Dec'],['a4','Christmas Time Is Here','Jeremy Pelt · 23 Dec']].map(([c,t,a])=>`<div class="row"><div class="art ${c}"></div><span>${t}<small>${a}</small></span>${ic('st')}</div>`).join(''));
 }</script></body></html>
