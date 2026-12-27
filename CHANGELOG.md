@@ -1,4 +1,4 @@
-## 2026-12-27 — Recognise a song: Shazam, with AudD as the backup (not released yet)
+## 2026-12-27 — Recognise a song: Shazam, with AudD as the backup (v1.19.0)
 
 ### Added
 - **What**: both apps can name the song playing around you and play it, from the start or from the moment you are hearing. Shazam is asked once. When it is busy, AudD is asked straight away if the user added their own token; without one the same recording goes to Shazam once more after 8 s, then "Ask again" reuses it.
