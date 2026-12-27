@@ -222,8 +222,15 @@ class PlayerBar(Gtk.Box):
         queue.connect("clicked", lambda _b: self.ctx.open_now_playing(tab="queue"))
         actions.append(queue)
 
-        self._volume = Gtk.VolumeButton()
-        self._volume.set_value(1.0)
+        # Gtk.VolumeButton is deprecated; this is the widget it was built on.
+        self._volume = Gtk.ScaleButton(
+            adjustment=Gtk.Adjustment(value=1.0, lower=0.0, upper=1.0,
+                                      step_increment=0.02, page_increment=0.2),
+            # Lowest, highest, then everything in between.
+            icons=["audio-volume-muted-symbolic", "audio-volume-high-symbolic",
+                   "audio-volume-low-symbolic", "audio-volume-medium-symbolic"],
+        )
+        self._volume.set_tooltip_text("Volume")
         self._volume.add_css_class("flat")
         self._volume.connect("value-changed",
                              lambda _b, value: setattr(self._player, "volume", value))

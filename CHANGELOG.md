@@ -1,3 +1,16 @@
+## 2026-12-27 — GNOME 51 and Python 3.15 on the desktop
+
+### Changed
+- **What**: the volume control in the player bar is a `Gtk.ScaleButton`, replacing the deprecated `Gtk.VolumeButton` that was built on it. It looks and works the same.
+- **Why**: requested: bring the app up to the newest GNOME (GTK 4.24, libadwaita 1.10).
+
+### Fixed (this machine, not the repo)
+- **What**: reinstalled for Python 3.15.
+- **Why**: Fedora 45 replaced Python 3.14, and the virtualenv could no longer find the app. After a Fedora upgrade that changes Python, run `desktop/install.sh` again.
+
+### Tests
+- Desktop: 208 passed on Python 3.15.
+
 ## 2026-12-18 — A refused song plays from disk instead of "Forbidden" (v1.18.2)
 
 ### Fixed
