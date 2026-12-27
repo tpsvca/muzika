@@ -1,4 +1,4 @@
-## 2026-12-27 — Songs are named after about 3 seconds instead of 12 (not released yet)
+## 2026-12-27 — Songs are named after about 3 seconds instead of 12 (v1.19.1)
 
 ### Changed
 - **What**: Shazam is asked while the recording goes on, after 3 s, 6 s and 12 s, and listening stops at the first answer. The name is shown at once, while the song is still being looked up on YouTube Music.
