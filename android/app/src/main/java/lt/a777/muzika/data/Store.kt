@@ -22,7 +22,7 @@ object Store {
     }
 
     private class Helper(context: Context) :
-        SQLiteOpenHelper(context, "muzika.db", null, 4) {
+        SQLiteOpenHelper(context, "muzika.db", null, 5) {
         override fun onCreate(d: SQLiteDatabase) {
             d.execSQL(
                 """CREATE TABLE playlists (
@@ -60,6 +60,7 @@ object Store {
             )
             d.execSQL(SAVED_TABLE)
             d.execSQL(LOCAL_TABLE)
+            d.execSQL(RECOGNISED_TABLE)
             d.execSQL(
                 """CREATE TABLE history (
                      video_id TEXT NOT NULL,
@@ -75,6 +76,7 @@ object Store {
         }
 
         override fun onUpgrade(d: SQLiteDatabase, old: Int, new: Int) {
+            if (old < 5) runCatching { d.execSQL(RECOGNISED_TABLE) }
             if (old < 4) runCatching { d.execSQL(LOCAL_TABLE) }
             if (old < 3) runCatching { d.execSQL(SAVED_TABLE) }
             if (old < 2) {
@@ -98,6 +100,19 @@ object Store {
              thumb    TEXT,
              added_at REAL NOT NULL,
              PRIMARY KEY (kind, item_id))"""
+
+    /** Songs found by listening, as they are on YouTube Music. */
+    private const val RECOGNISED_TABLE =
+        """CREATE TABLE IF NOT EXISTS recognised (
+             video_id TEXT PRIMARY KEY,
+             title    TEXT NOT NULL,
+             subtitle TEXT,
+             thumb    TEXT,
+             duration INTEGER DEFAULT 0,
+             source   TEXT,
+             url      TEXT,
+             album    TEXT,
+             heard_at REAL NOT NULL)"""
 
     /** Audio files found in the synced music folder. */
     private const val LOCAL_TABLE =
@@ -185,6 +200,18 @@ object Store {
     ) { it.toTrack() }
 
     fun clearHistory() { db.delete("history", null, null) }
+
+    // ------------------------------------------------------ recognised songs
+
+    fun recordRecognised(track: Track) {
+        db.insertWithOnConflict("recognised", null,
+            values(track).apply { put("heard_at", now()) }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun recognised(limit: Int = 20): List<Track> =
+        query("SELECT * FROM recognised ORDER BY heard_at DESC LIMIT $limit") { it.toTrack() }
+
+    fun clearRecognised() { db.delete("recognised", null, null) }
 
     // ------------------------------------------------------------- playlists
 

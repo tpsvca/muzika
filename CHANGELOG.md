@@ -1,3 +1,25 @@
+## 2026-12-27 — Recognise a song: Shazam, with AudD as the backup (not released yet)
+
+### Added
+- **What**: both apps can name the song playing around you and play it, from the start or from the moment you are hearing. Shazam is asked once. When it is busy, AudD is asked straight away if the user added their own token; without one the same recording goes to Shazam once more after 8 s, then "Ask again" reuses it.
+- **Why**: requested, after the mockups below.
+- **Desktop**: microphone button beside Search, Ctrl+I, a choice of microphone or this computer's own sound, a Recognised list in Search, and Settings → Recognition with the steps to get a token.
+- **Android**: a big Identify button in the middle of the bottom bar, a microphone in the search field, a home-screen widget, a quick settings tile and a launcher shortcut. The Recognised list and token steps are there too. Microphone permission is asked for on first use.
+- **Docs**: README explains what is sent where and how to get a token; the website has a card for it (goes live when pushed).
+- **Details**: Android's fingerprint is a Kotlin port of SongRec's code (by way of Audile, GPL-3.0), so builds need no Rust or NDK. The token stays on each device and is not synced. The recognised list is not synced either.
+
+### Changed
+- **What**: naming the songs in long mixes uses the same single request, stops at Shazam's first refusal and waits while the user is identifying a song.
+- **Why**: shazamio repeated refused requests without saying so, which kept Shazam refusing.
+- **What**: the desktop's `config.json` is readable by the user only.
+- **Why**: it can hold a Dropbox or AudD token.
+- **What**: reopening Muzika from Recents or rotating no longer repeats a launcher shortcut on Android.
+- **Why**: it would have switched the microphone on by itself.
+
+### Tests
+- Desktop 226 and Android 162 passed. Live: Shazam named 4 of 4 songs with simulated room noise, and its time offset was within 0.2 s on 3 songs. On an Android 15 emulator: button, widget, tile, shortcut, match, play from here, busy, wrong token, silence, rotation.
+- Not tested: a real microphone in a real room, and a successful AudD answer (no token here; its refusal of a wrong one was).
+
 ## 2026-12-27 — Song recognition: feasibility and mockups
 
 ### Added

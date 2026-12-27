@@ -39,9 +39,14 @@ class MainActivity : ComponentActivity() {
                 .launch(wanted.toTypedArray())
         }
         ensureStorageAccess()
-        Launch.request(intent?.getStringExtra("destination"))
-        // Not again after a rotation: the import already holds its state.
-        if (savedInstanceState == null) handleShare(intent)
+        // Not again after a rotation or when reopened from Recents: a widget
+        // tap from yesterday must not switch the microphone on today.
+        if (savedInstanceState == null) {
+            if ((intent?.flags ?: 0) and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+                Launch.request(intent?.getStringExtra("destination"))
+            }
+            handleShare(intent)
+        }
 
         setContent {
             MuzikaTheme { Surface { MuzikaRoot() } }

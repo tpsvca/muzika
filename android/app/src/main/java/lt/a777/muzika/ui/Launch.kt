@@ -19,6 +19,7 @@ object Launch {
     const val LIKED = "liked"
     const val SHUFFLE = "shuffle"
     const val SEARCH = "search"
+    const val RECOGNISE = "recognise"
 
     /** Bumped per request; only ever increases, so consuming cannot cancel. */
     var version by mutableIntStateOf(0)

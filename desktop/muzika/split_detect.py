@@ -20,7 +20,6 @@ docs/song-splitting-plan-2026-12-10.html.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
@@ -30,11 +29,10 @@ import sys
 import tempfile
 import threading
 import time
-import warnings
 
 import requests
 
-from . import splits
+from . import recognise, splits
 
 log = logging.getLogger(__name__)
 
@@ -284,44 +282,19 @@ def find_album(info: dict) -> dict | None:
 
 def shazam_available() -> bool:
     try:
-        import shazamio  # noqa: F401
+        import numpy  # noqa: F401 - cutting the samples
     except Exception:  # noqa: BLE001 - optional
         return False
-    return True
+    return recognise.available()
 
 
 def _recognise(pcm: bytes) -> tuple[str, str, str | None] | None:
-    from shazamio import Shazam
-    import wave
-
-    fd, path = tempfile.mkstemp(suffix=".wav")
-    try:
-        with os.fdopen(fd, "wb") as handle, wave.open(handle, "wb") as out:
-            out.setnchannels(1)
-            out.setsampwidth(2)
-            out.setframerate(16000)
-            out.writeframes(pcm)
-
-        async def ask():
-            # shazamio retries a rate-limited request with growing waits; a
-            # sample that takes longer than this is skipped rather than
-            # holding up every song after it.
-            return await asyncio.wait_for(Shazam().recognize(path), SHAZAM_TIMEOUT_S)
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            result = asyncio.run(ask())
-    finally:
-        os.unlink(path)
-    track = (result or {}).get("track") or {}
-    if not track.get("title"):
-        return None
-    cover = ((track.get("images") or {}).get("coverarthq")
-             or (track.get("images") or {}).get("coverart"))
-    return track["title"], track.get("subtitle") or "", cover
+    """One sample, one request - after anyone waiting for their own answer."""
+    recognise.give_way()
+    hit = recognise.shazam(pcm)
+    return (hit["title"], hit["artist"], hit["thumb"]) if hit else None
 
 
-SHAZAM_TIMEOUT_S = 15
 SHAZAM_BUDGET_S = 240       # per video: the rest stay "Part N", editable
 SHAZAM_GIVE_UP_AFTER = 4    # parts in a row it has never heard of: not in Shazam
 SHAZAM_BUSY_AFTER = 3       # lookups in a row with no answer: it is rate-limiting
@@ -354,7 +327,10 @@ def name_with_shazam(path: str, songs: list[dict], budget_s: float = SHAZAM_BUDG
             try:
                 hit = _recognise(clip(path, start + length * at, 12, rate=16000))
                 timeouts_in_row = 0
-            except (TimeoutError, asyncio.TimeoutError):
+            except recognise.Busy as exc:
+                # Refused: asking on would only keep it refusing.
+                raise ShazamBusy(str(exc)) from exc
+            except TimeoutError:
                 timeouts_in_row += 1
                 if timeouts_in_row >= SHAZAM_BUSY_AFTER:
                     raise ShazamBusy("Shazam is not answering")

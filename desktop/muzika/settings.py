@@ -9,6 +9,7 @@ from gi.repository import Adw, Gio, GLib, Gtk
 
 from . import dropbox as dropbox_mod
 from . import local as local_mod
+from . import recognise
 from . import sync as sync_mod
 from . import syncthing as syncthing_mod
 from . import tasks
@@ -39,6 +40,7 @@ class SettingsDialog(Adw.PreferencesDialog):
 
         self.add(self._sync_page())
         self.add(self._music_page())
+        self.add(self._recognition_page())
 
     # -------------------------------------------------------------- helpers
 
@@ -199,6 +201,87 @@ class SettingsDialog(Adw.PreferencesDialog):
     def _sync_now(self) -> None:
         self.window.sync_library()
         self._toast("Syncing…")
+
+    # ----------------------------------------------------- recognition page
+
+    def _recognition_page(self) -> Adw.PreferencesPage:
+        page = Adw.PreferencesPage()
+        page.set_name("recognition")
+        page.set_title("Recognition")
+        page.set_icon_name("audio-input-microphone-symbolic")
+
+        how = Adw.PreferencesGroup()
+        how.set_title("Recognising songs")
+        how.set_description(
+            "Shazam is asked first and needs nothing from you. It gets a "
+            "fingerprint of the sound, never the recording.")
+        page.add(how)
+
+        group = Adw.PreferencesGroup()
+        group.set_title("Backup when Shazam is busy (optional)")
+        group.set_description(
+            "With your own AudD token, Muzika asks AudD straight away whenever "
+            "Shazam refuses. AudD is sent the 12-second recording itself. The "
+            "token stays on this computer and is not synced.")
+        self._audd_row = Adw.PasswordEntryRow()
+        self._audd_row.set_title("AudD API token")
+        self._audd_row.set_text(sync_mod.get("audd_key") or "")
+        self._audd_row.set_show_apply_button(True)
+        self._audd_row.connect("apply", self._save_audd_key)
+        group.add(self._audd_row)
+        test = Adw.ActionRow()
+        test.set_title("Test the token")
+        test.set_subtitle("Uses one of your AudD requests")
+        test.add_suffix(self._button("Test", self._test_audd))
+        group.add(test)
+        page.add(group)
+
+        steps = Adw.PreferencesGroup()
+        steps.set_title("How to get a token")
+        for number, (title, detail) in enumerate((
+                ("Create an AudD account", "Open the AudD dashboard and sign up. No card is needed."),
+                ("Copy your API token", "The dashboard shows it once you are signed in."),
+                ("Paste it above", "Press the tick to save, then Test. Do the same in Muzika "
+                                   "on your phone; the same token works on both."),
+        ), 1):
+            row = Adw.ActionRow()
+            row.set_title(f"{number}. {title}")
+            row.set_subtitle(detail)
+            row.set_subtitle_lines(0)
+            if number == 1:
+                row.add_suffix(self._button(
+                    "Open", lambda: Gtk.UriLauncher.new(recognise.AUDD_DASHBOARD).launch(
+                        self.window, None, None)))
+            steps.add(row)
+        price = Adw.ActionRow()
+        price.set_title("What it costs")
+        price.set_subtitle(
+            "300 requests free in the first 14 days, then from $5 a month for "
+            "1,000 (December 2026). Prices are AudD's and can change.")
+        price.set_subtitle_lines(0)
+        price.add_suffix(self._button("Prices", lambda: Gtk.UriLauncher.new(
+            "https://audd.io/").launch(self.window, None, None)))
+        steps.add(price)
+        page.add(steps)
+        return page
+
+    def _save_audd_key(self, row) -> None:
+        key = row.get_text().strip()
+        sync_mod.put("audd_key", key or None)
+        self._toast("Token saved" if key else "Token cleared")
+
+    def _test_audd(self) -> None:
+        key = self._audd_row.get_text().strip()
+        if not key:
+            self._toast("Paste a token first")
+            return
+
+        def works(_result):
+            sync_mod.put("audd_key", key)
+            self._toast("AudD accepts this token. It is saved.")
+
+        tasks.run_async(lambda: recognise.check_key(key), works,
+                        lambda exc: self._toast(str(exc)))
 
     # ---------------------------------------------------------- music page
 

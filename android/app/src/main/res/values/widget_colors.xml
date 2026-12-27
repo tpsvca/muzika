@@ -8,4 +8,5 @@
     <color name="widget_icon">#FF2E6F40</color>
     <color name="widget_chip_background">#332E6F40</color>
     <color name="widget_art_placeholder">#FFDCE5DB</color>
+    <color name="widget_recognise">#FF2E6F40</color>
 </resources>

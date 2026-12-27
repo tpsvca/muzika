@@ -412,6 +412,10 @@ class SearchPage(_MergeMixin, BasePage):
         self._entry.set_hexpand(True)
         self._entry.connect("activate", lambda _e: self.run_search())
         self._header.set_title_widget(self._entry)
+        listen = Gtk.Button.new_from_icon_name("audio-input-microphone-symbolic")
+        listen.set_tooltip_text("Recognise a song (Ctrl+I)")
+        listen.connect("clicked", lambda _b: ctx.recognise_song())
+        self._header.pack_end(listen)
 
         self._filter_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self._filter_bar.set_halign(Gtk.Align.CENTER)
@@ -452,14 +456,45 @@ class SearchPage(_MergeMixin, BasePage):
     def show_recent(self) -> None:
         self._filter_bar.set_visible(False)
         recent = self.ctx.store.recent_searches()
-        if not recent:
+        heard = self.ctx.store.recognised()
+        if not recent and not heard:
             page = Adw.StatusPage()
             page.set_icon_name("system-search-symbolic")
             page.set_title("Search YouTube Music")
-            page.set_description("Find songs, albums, artists and playlists.")
+            page.set_description("Find songs, albums, artists and playlists, or let "
+                                 "Muzika listen with the microphone button.")
             self.show_content(page)
             return
 
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        box.set_margin_top(12)
+        box.set_margin_bottom(24)
+        box.set_margin_start(12)
+        box.set_margin_end(12)
+        if heard:
+            box.append(self._recognised_group(heard))
+        if recent:
+            box.append(self._searches_group(recent))
+        self.show_content(self.scrolled(box))
+
+    def refresh_recent(self) -> None:
+        """A song was just recognised: show it, unless results are on screen."""
+        if not self._entry.get_text().strip():
+            self.show_recent()
+
+    def _recognised_group(self, heard: list[dict]) -> Adw.PreferencesGroup:
+        group = Adw.PreferencesGroup()
+        group.set_title("Recognised")
+        clear = Gtk.Button.new_from_icon_name("user-trash-symbolic")
+        clear.add_css_class("flat")
+        clear.set_tooltip_text("Clear recognised songs")
+        clear.connect("clicked", lambda _b: (self.ctx.store.clear_recognised(), self.show_recent()))
+        group.set_header_suffix(clear)
+        for index, track in enumerate(heard):
+            group.add(self.ctx.make_song_row(track, heard, index, source="recognised"))
+        return group
+
+    def _searches_group(self, recent: list[str]) -> Adw.PreferencesGroup:
         group = Adw.PreferencesGroup()
         group.set_title("Recent searches")
         clear = Gtk.Button.new_from_icon_name("user-trash-symbolic")
@@ -474,14 +509,7 @@ class SearchPage(_MergeMixin, BasePage):
             row.set_activatable(True)
             row.connect("activated", lambda _r, q=query: self.search_for(q))
             group.add(row)
-
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        box.set_margin_top(12)
-        box.set_margin_bottom(24)
-        box.set_margin_start(12)
-        box.set_margin_end(12)
-        box.append(group)
-        self.show_content(self.scrolled(box))
+        return group
 
     def run_search(self) -> None:
         query = self._entry.get_text().strip()

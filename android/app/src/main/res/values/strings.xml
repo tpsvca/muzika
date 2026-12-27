@@ -5,4 +5,8 @@
     <string name="shortcut_liked">Liked songs</string>
     <string name="shortcut_shuffle">Shuffle everything</string>
     <string name="shortcut_search">Search</string>
+    <string name="recognise_question">What song is this?</string>
+    <string name="recognise_tap">Tap to listen</string>
+    <string name="recognise_tile">What song?</string>
+    <string name="recognise_widget_description">Recognise the song playing around you with one tap</string>
 </resources>

@@ -165,6 +165,7 @@ fun MuzikaRoot() {
                 else MuzikaPlayer.setQueue(everything, null, true, "shuffle-all")
             }
             Launch.SEARCH -> { stack.clear(); tab = Tab.SEARCH }
+            Launch.RECOGNISE -> Recogniser.open()
             else -> Unit
         }
     }
@@ -187,6 +188,7 @@ fun MuzikaRoot() {
                 MiniPlayer(onOpen = { nowPlayingOpen = true })
                 NavigationBar {
                     Tab.entries.forEach { entry ->
+                        if (entry == Tab.SEARCH) IdentifyButton()
                         val selected = tab == entry && stack.isEmpty()
                         NavigationBarItem(
                             selected = selected,
@@ -246,9 +248,30 @@ fun MuzikaRoot() {
             onChanged = { libraryVersion++ })
     }
 
+    if (Recogniser.visible) {
+        RecogniseSheet(nav, onSearch = { words ->
+            stack.clear(); tab = Tab.SEARCH; searchFor(words)
+        })
+    }
+
     // Over everything, bottom bar included, like a dialog: a lookup of 100
     // songs should not be lost to a stray tap on a tab.
     if (SpotifyImporter.visible) SpotifyImportScreen(nav)
+}
+
+/** In the middle of the bottom bar, bigger than the tabs: what song is this? */
+@Composable
+private fun RowScope.IdentifyButton() {
+    Column(
+        Modifier.weight(1f).align(Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        FilledIconButton(onClick = { Recogniser.open() }, modifier = Modifier.size(54.dp)) {
+            Icon(Icons.Rounded.Mic, "Identify a song", modifier = Modifier.size(30.dp))
+        }
+        Text("Identify", style = MaterialTheme.typography.labelMedium, maxLines = 1,
+            fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+    }
 }
 
 /**

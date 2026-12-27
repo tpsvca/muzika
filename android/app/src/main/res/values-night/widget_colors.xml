@@ -6,4 +6,5 @@
     <color name="widget_icon">#FF7FD79A</color>
     <color name="widget_chip_background">#337FD79A</color>
     <color name="widget_art_placeholder">#FF414941</color>
+    <color name="widget_recognise">#FF2E6F40</color>
 </resources>

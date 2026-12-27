@@ -1215,6 +1215,9 @@ object MuzikaPlayer {
         loadCurrent()
     }
 
+    /** Straight after [setQueue]: begin the song that is being loaded at [ms]. */
+    fun startAt(ms: Long) = loadCurrent(ms.coerceAtLeast(0))
+
     fun append(tracks: List<Track>) {
         val playable = SplitStore.expandToPlay(tracks, null).first.filter { it.id.isNotEmpty() }
         if (playable.isEmpty()) return

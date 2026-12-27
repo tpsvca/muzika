@@ -35,6 +35,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import lt.a777.muzika.data.SplitStore
+import lt.a777.muzika.data.Store
 import lt.a777.muzika.data.Track
 import lt.a777.muzika.player.AudioCache
 import lt.a777.muzika.player.MuzikaPlayer
@@ -77,6 +78,8 @@ private object SearchState {
     var submitted by mutableStateOf("")
     var results by mutableStateOf(Results())
     var offline by mutableStateOf(false)
+    /** A search another screen wants run; see [searchFor]. */
+    var asked by mutableStateOf<String?>(null)
     /**
      * Picking playlists and albums to merge into one of your own, and what
      * has been picked so far - in the order picked, which is the order their
@@ -86,6 +89,9 @@ private object SearchState {
     var merging by mutableStateOf(false)
     val picked = mutableStateListOf<Innertube.Item>()
 }
+
+/** Put words in the box and search for them as soon as the tab is shown. */
+fun searchFor(words: String) { SearchState.query = words; SearchState.asked = words }
 
 /** Lists that can go into a merge: the ones that are lists of songs. */
 private fun mergeable(item: Innertube.Item) =
@@ -272,6 +278,11 @@ fun SearchScreen(nav: Nav) {
         }
     }
 
+    var heard by remember { mutableStateOf(emptyList<Track>()) }
+    LaunchedEffect(Recogniser.version) {
+        heard = withContext(Dispatchers.IO) { Store.recognised() }
+    }
+
     // Back leaves picking before it leaves the tab.
     BackHandler(enabled = SearchState.merging) { stopPicking() }
 
@@ -288,6 +299,11 @@ fun SearchScreen(nav: Nav) {
                         SearchState.submitted = ""; stopPicking()
                     }) {
                         Icon(Icons.Rounded.Close, "Clear")
+                    }
+                } else {
+                    IconButton(onClick = { Recogniser.open() }) {
+                        Icon(Icons.Rounded.Mic, "Identify a song",
+                            tint = MaterialTheme.colorScheme.primary)
                     }
                 }
             },
@@ -327,6 +343,8 @@ fun SearchScreen(nav: Nav) {
         }
 
         when {
+            SearchState.submitted.isEmpty() && heard.isNotEmpty() ->
+                RecognisedList(heard, nav) { heard = emptyList() }
             SearchState.submitted.isEmpty() -> EmptyState(
                 Icons.Rounded.Search, "Search everything",
                 "YouTube Music, SoundCloud and Bandcamp at once. No account needed."
@@ -344,7 +362,15 @@ fun SearchScreen(nav: Nav) {
         }
     }
 
-    LaunchedEffect(Unit) { if (SearchState.submitted.isEmpty()) runCatching { focus.requestFocus() } }
+    LaunchedEffect(Unit) {
+        // With songs to show, the keyboard would only cover them.
+        val any = withContext(Dispatchers.IO) { Store.recognised(1) }.isNotEmpty()
+        if (!any && !Recogniser.visible && SearchState.asked == null &&
+            SearchState.submitted.isEmpty()) runCatching { focus.requestFocus() }
+    }
+    LaunchedEffect(SearchState.asked) {
+        SearchState.asked?.let { SearchState.asked = null; SearchState.scope = Scope.ALL; run(it, Scope.ALL) }
+    }
 
     merged?.let { result ->
         // Saving is the ordinary add-to-playlist: songs of long videos, the
@@ -362,6 +388,31 @@ fun SearchScreen(nav: Nav) {
                     "Could not read ${result.unreadable.joinToString(", ") { "“$it”" }}" else null,
             ).joinToString(" · ").ifEmpty { null },
         )
+    }
+}
+
+/** Songs found by listening, newest first, until there is a search to show. */
+@Composable
+private fun RecognisedList(heard: List<Track>, nav: Nav, onCleared: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    LazyColumn(Modifier.fillMaxSize()) {
+        item {
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Recognised", style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f))
+                IconButton(onClick = {
+                    scope.launch {
+                        withContext(Dispatchers.IO) { Store.clearRecognised() }
+                        onCleared()
+                    }
+                }) { Icon(Icons.Rounded.DeleteSweep, "Clear recognised songs") }
+            }
+        }
+        itemsIndexed(heard, key = { _, track -> track.id }) { index, track ->
+            SongRow(track, onPlay = { MuzikaPlayer.setQueue(heard, index, null, "recognised") },
+                onMenu = { nav.openMenu(track, null) })
+        }
     }
 }
 

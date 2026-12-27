@@ -41,6 +41,7 @@ def load_config() -> dict:
 def save_config(config: dict) -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     CONFIG_FILE.write_text(json.dumps(config, indent=2))
+    CONFIG_FILE.chmod(0o600)            # it can hold a Dropbox token or an AudD key
 
 
 BACKEND_FOLDER = "folder"

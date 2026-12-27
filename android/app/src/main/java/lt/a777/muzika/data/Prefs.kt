@@ -32,6 +32,9 @@ object Prefs {
     /** Lets Muzika ask Syncthing to send a change now; see [Syncthing]. */
     var syncthingKey by mutableStateOf("")
         private set
+    /** The user's own AudD token, the backup for a busy Shazam; see Recognise. */
+    var auddKey by mutableStateOf("")
+        private set
     var autoSync by mutableStateOf(true)
         private set
     var sourceSoundCloud by mutableStateOf(true)
@@ -47,6 +50,7 @@ object Prefs {
         syncFolder = prefs.getString("folder", syncFolder) ?: syncFolder
         dropboxToken = prefs.getString("dropbox_token", "") ?: ""
         syncthingKey = prefs.getString("syncthing_key", "") ?: ""
+        auddKey = prefs.getString("audd_key", "") ?: ""
         autoSync = prefs.getBoolean("auto_sync", true)
         sourceSoundCloud = prefs.getBoolean("src_soundcloud", true)
         sourceBandcamp = prefs.getBoolean("src_bandcamp", true)
@@ -88,6 +92,10 @@ object Prefs {
 
     fun updateSyncthingKey(value: String) {
         syncthingKey = value.trim(); prefs.edit().putString("syncthing_key", syncthingKey).apply()
+    }
+
+    fun updateAuddKey(value: String) {
+        auddKey = value.trim(); prefs.edit().putString("audd_key", auddKey).apply()
     }
 
     fun updateAutoSync(value: Boolean) {

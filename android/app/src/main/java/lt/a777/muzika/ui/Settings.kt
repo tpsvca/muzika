@@ -27,6 +27,7 @@ import lt.a777.muzika.data.Sync
 import lt.a777.muzika.data.Syncthing
 import lt.a777.muzika.player.BatteryOptimisation
 import lt.a777.muzika.sources.Discover
+import lt.a777.muzika.sources.Recognise
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -49,6 +50,7 @@ fun SettingsScreen(nav: Nav) {
     var folderDialog by remember { mutableStateOf(false) }
     var tokenDialog by remember { mutableStateOf(false) }
     var syncthingDialog by remember { mutableStateOf(false) }
+    var auddDialog by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var clearDialog by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
@@ -291,6 +293,28 @@ fun SettingsScreen(nav: Nav) {
             Toggle("Bandcamp", "Artist-published tracks", Icons.Rounded.Album,
                 Prefs.sourceBandcamp) { Prefs.updateSourceBandcamp(it) }
 
+            Group("Recognising songs")
+            Text(
+                "Shazam is asked first and needs nothing from you. It gets a fingerprint of " +
+                    "the sound, never the recording.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+            ListItem(
+                headlineContent = { Text("AudD token (backup)") },
+                supportingContent = {
+                    Text(
+                        if (Prefs.auddKey.isEmpty())
+                            "Optional. With your own AudD token, Muzika asks AudD straight " +
+                                "away when Shazam is busy. Tap for how to get one."
+                        else "Set \u00b7 tap to replace or clear"
+                    )
+                },
+                leadingContent = { Icon(Icons.Rounded.Mic, null) },
+                modifier = Modifier.clickable { auddDialog = true },
+            )
+
             Group("Library")
             ListItem(
                 headlineContent = { Text("Refresh suggestions") },
@@ -315,7 +339,8 @@ fun SettingsScreen(nav: Nav) {
                 supportingContent = {
                     Text("Plays from YouTube Music, SoundCloud and Bandcamp without an " +
                         "account. Suggestions are worked out on this device from what you " +
-                        "play - nothing about you is sent anywhere.")
+                        "play and never leave it. Recognising a song sends Shazam a " +
+                        "fingerprint of the sound, or AudD the recording if you set that up.")
                 },
                 leadingContent = { Icon(Icons.Rounded.Info, null) },
             )
@@ -362,6 +387,9 @@ fun SettingsScreen(nav: Nav) {
             dismissButton = { TextButton(onClick = { syncthingDialog = false }) { Text("Cancel") } },
         )
     }
+    if (auddDialog) {
+        AuddDialog(onDismiss = { auddDialog = false }, toast = nav.toast)
+    }
     if (clearDialog) {
         AlertDialog(
             onDismissRequest = { clearDialog = false },
@@ -381,6 +409,63 @@ fun SettingsScreen(nav: Nav) {
             dismissButton = { TextButton(onClick = { clearDialog = false }) { Text("Cancel") } }
         )
     }
+}
+
+/** The AudD token, with the steps to get one. */
+@Composable
+private fun AuddDialog(onDismiss: () -> Unit, toast: (String) -> Unit) {
+    val uris = LocalUriHandler.current
+    val scope = rememberCoroutineScope()
+    var key by remember { mutableStateOf(Prefs.auddKey) }
+    var testing by remember { mutableStateOf(false) }
+    var verdict by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.Mic, null) },
+        title = { Text("AudD token") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("1. Open the AudD dashboard and sign up. No card is needed.")
+                TextButton(onClick = { runCatching { uris.openUri(Recognise.AUDD_DASHBOARD) } }) {
+                    Text("Open the dashboard")
+                }
+                Text("2. Copy the API token it shows you.")
+                Text("3. Paste it here. The same token works in Muzika on your computer.")
+                OutlinedTextField(
+                    value = key, onValueChange = { key = it; verdict = null }, singleLine = true,
+                    label = { Text("API token") }, modifier = Modifier.fillMaxWidth(),
+                )
+                TextButton(
+                    enabled = key.isNotBlank() && !testing,
+                    onClick = {
+                        testing = true
+                        scope.launch {
+                            verdict = withContext(Dispatchers.IO) {
+                                runCatching { Recognise.checkKey(key.trim()) }
+                            }.fold({ "AudD accepts this token." }, { it.message ?: "It did not work" })
+                            testing = false
+                        }
+                    },
+                ) { Text(if (testing) "Testing\u2026" else "Test (uses one request)") }
+                verdict?.let { Text(it, fontWeight = FontWeight.Medium) }
+                Text(
+                    "300 requests are free in the first 14 days, then from $5 a month for 1,000 " +
+                        "(December 2026; AudD can change this). AudD is sent the 12-second " +
+                        "recording itself. Muzika does not sync the token to your other devices.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                Prefs.updateAuddKey(key); onDismiss()
+                toast(if (key.isBlank()) "Token cleared" else "Token saved")
+            }) { Text("Save") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable

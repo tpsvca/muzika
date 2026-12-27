@@ -907,6 +907,7 @@ class MuzikaWindow(Adw.ApplicationWindow):
         add("<Control>Left", self.player.previous)
         add("<Control>s", lambda: setattr(self.player, "shuffle", not self.player.shuffle))
         add("<Control>e", lambda: self.activate_destination("explore"))
+        add("<Control>i", self.recognise_song)
         add("<Control>r", self._shortcut_cycle_repeat)
         add("<Control>d", self._shortcut_favourite)
         add("<Control>p", self._shortcut_add_to_playlist)
@@ -940,9 +941,27 @@ class MuzikaWindow(Adw.ApplicationWindow):
 
     # -------------------------------------------------------------- settings
 
-    def show_settings(self) -> None:
+    def show_settings(self, page: str | None = None) -> None:
         from .settings import SettingsDialog
-        SettingsDialog(self).present(self)
+        dialog = SettingsDialog(self)
+        if page:
+            dialog.set_visible_page_name(page)
+        dialog.present(self)
+
+    # ----------------------------------------------------------- recognition
+
+    def recognise_song(self) -> None:
+        # Ctrl+I again while one is open would record twice.
+        if self.get_visible_dialog() is None:
+            from .recognise_ui import RecogniseDialog
+            RecogniseDialog(self).present(self)
+
+    def recognised_changed(self) -> None:
+        self._search.refresh_recent()
+
+    def search_for(self, query: str) -> None:
+        self.activate_destination("search")
+        self._search.search_for(query)
 
     # ------------------------------------------------------------------ sync
 
@@ -1019,7 +1038,7 @@ class MuzikaWindow(Adw.ApplicationWindow):
 
     def _show_shortcuts(self) -> None:
         rows = [
-            ("Ctrl+F", "Search"), ("Ctrl+H", "Home"), ("Ctrl+L", "Library"),
+            ("Ctrl+F", "Search"), ("Ctrl+I", "Recognise a song"), ("Ctrl+H", "Home"), ("Ctrl+L", "Library"),
             ("Space", "Play / Pause"), ("Ctrl+→", "Next song"),
             ("Ctrl+←", "Previous song"), ("Ctrl+S", "Toggle shuffle"),
         ]

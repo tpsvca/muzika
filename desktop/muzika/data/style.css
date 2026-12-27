@@ -111,3 +111,18 @@ row.now-playing {
 .mini-progress trough {
   background-color: alpha(currentColor, 0.15);
 }
+
+/* Recognise a song --------------------------------------------------------- */
+
+.listening {
+  padding: 28px;
+  border-radius: 9999px;
+  color: var(--accent-fg-color);
+  background-color: var(--accent-bg-color);
+  animation: listening 1.8s ease-in-out infinite;
+}
+
+@keyframes listening {
+  0%, 100% { box-shadow: 0 0 0 6px alpha(@accent_bg_color, 0.25); }
+  50% { box-shadow: 0 0 0 16px alpha(@accent_bg_color, 0.12); }
+}

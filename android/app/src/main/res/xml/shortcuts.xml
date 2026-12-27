@@ -40,4 +40,17 @@
             <extra android:name="destination" android:value="search" />
         </intent>
     </shortcut>
+    <shortcut
+        android:shortcutId="recognise"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_recognise"
+        android:shortcutShortLabel="@string/recognise_tile"
+        android:shortcutLongLabel="@string/recognise_question">
+        <intent
+            android:action="lt.a777.muzika.OPEN"
+            android:targetPackage="lt.a777.muzika"
+            android:targetClass="lt.a777.muzika.ui.MainActivity">
+            <extra android:name="destination" android:value="recognise" />
+        </intent>
+    </shortcut>
 </shortcuts>

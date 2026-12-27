@@ -30,7 +30,8 @@ There is **no sign-in, no API key and no Muzika server**. YouTube Music's
 catalogue endpoints answer anonymously, so browsing, searching and radios work
 without an account; audio is resolved by the same extractors NewPipe and yt-dlp
 use. The home page's suggestions are computed **on your own device** from your
-own play history — nothing about what you listen to is uploaded anywhere.
+own play history — it is not uploaded anywhere. (Recognising a song does ask an
+outside service; [see below](#recognising-songs).)
 
 ### Sources
 
@@ -63,6 +64,12 @@ back sensibly to its folder structure.
   videos it cannot work out itself. Every song can be renamed, joined with
   the next or split at the spot that is playing. Nothing is downloaded or
   cut: the songs stream from the original video, gaplessly.
+- **Recognise a song** — the big Identify button on Android (also a home-screen
+  widget, a quick settings tile and a launcher shortcut), the microphone beside
+  Search or Ctrl+I on the desktop. Muzika listens for 12 seconds, names the
+  song and plays it, from the start or from the moment you are hearing. The
+  desktop can also listen to whatever the computer itself is playing. See
+  [Recognising songs](#recognising-songs).
 - **Import from Spotify** — on Android, Share a Spotify playlist or album and
   pick Muzika; on the desktop, paste or drop the link. Each song is looked up
   on YouTube Music (the artist must match, the length decides between
@@ -86,6 +93,31 @@ back sensibly to its folder structure.
   <img src="docs/android/albums.png" width="23%" />
   <img src="docs/android/media-controls.png" width="23%" />
 </p>
+
+---
+
+## Recognising songs
+
+Shazam is asked first. It needs no account and gets a fingerprint of the sound,
+never the recording. It has no official public service for this, so it can
+refuse for a while when asked too often, or stop working one day.
+
+**Optional backup: AudD.** With your own AudD token, Muzika asks
+[AudD](https://audd.io/) straight away whenever Shazam is busy. AudD is sent the
+12-second recording itself, so it is off until you add a token. To get one:
+
+1. Sign up at [dashboard.audd.io](https://dashboard.audd.io/). No card is needed.
+2. Copy the API token shown there.
+3. Paste it into Muzika: **Settings → Recognition** on the desktop, **Settings →
+   Recognising songs → AudD token** on Android. Use *Test* to check it.
+
+The same token works on all your devices, but it is not synced: add it on each.
+AudD gives 300 free requests in the first 14 days, then charges from $5 a month
+for 1,000 (December 2026). Without a token, a busy Shazam is asked once more
+after 8 seconds, and after that you can ask again with the same recording.
+
+The fingerprint code is ported from [SongRec](https://github.com/marin-m/SongRec)
+by way of [Audile](https://github.com/AudileTeam/Audile), both GPL-3.0.
 
 ---
 

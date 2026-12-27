@@ -53,6 +53,14 @@ CREATE TABLE IF NOT EXISTS history (
     played_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS history_played_at ON history (played_at DESC);
+CREATE TABLE IF NOT EXISTS recognised (
+    video_id  TEXT PRIMARY KEY,
+    title     TEXT NOT NULL,
+    subtitle  TEXT,
+    thumb     TEXT,
+    duration  INTEGER DEFAULT 0,
+    heard_at  REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS searches (
     query      TEXT PRIMARY KEY,
     searched_at REAL NOT NULL
@@ -287,6 +295,28 @@ class Store:
     def clear_history(self) -> None:
         with self._lock:
             self._db.execute("DELETE FROM history")
+            self._maybe_commit()
+
+    # ------------------------------------------------------ recognised songs
+
+    def record_recognised(self, track: dict) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO recognised "
+                "(video_id, title, subtitle, thumb, duration, heard_at) VALUES (?,?,?,?,?,?)",
+                (track["id"], track.get("title", ""), track.get("subtitle", ""),
+                 track.get("thumb"), track.get("duration", 0), time.time()))
+            self._maybe_commit()
+
+    def recognised(self, limit: int = 20) -> list[dict]:
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM recognised ORDER BY heard_at DESC LIMIT ?", (limit,)).fetchall()
+        return [_row_to_track(r) for r in rows]
+
+    def clear_recognised(self) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM recognised")
             self._maybe_commit()
 
     # -------------------------------------------------------- search history
